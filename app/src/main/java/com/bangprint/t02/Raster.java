@@ -27,6 +27,12 @@ public final class Raster {
             {2, -2, 1}, {2, -1, 3}, {2, 0, 5}, {2, 1, 3}, {2, 2, 1},
     };
 
+    /** 二值化算法 */
+    public static final int DITHER_APP = 0;      // Phomemo 官方 JJN(48)
+    public static final int DITHER_FS = 1;       // Floyd–Steinberg
+    public static final int DITHER_BAYER = 2;    // Bayer 8x8 有序抖动
+    public static final int DITHER_NONE = 3;     // 硬阈值
+
     public static final class Result {
         /** 完整的 GS v 0 指令（含 8 字节头） */
         public final byte[] data;
@@ -54,14 +60,15 @@ public final class Raster {
      * @param dither  true=JJN 误差扩散（照片）；false=硬阈值（文字/线稿更清晰）
      */
     public static Result build(Bitmap src, int adjust, boolean dither) {
-        return build(src, adjust, 100, 129, dither);
+        return build(src, adjust, 100, 129, dither ? DITHER_APP : DITHER_NONE);
     }
 
     /**
      * @param contrast 对比度 50..250（100=原始）
-     * @param threshold 阈值模式下的黑白分界 0..255（默认 129）
+     * @param threshold 阈值 0..255（默认 129）
+     * @param mode {@link #DITHER_APP}/{@link #DITHER_FS}/{@link #DITHER_BAYER}/{@link #DITHER_NONE}
      */
-    public static Result build(Bitmap src, int adjust, int contrast, int threshold, boolean dither) {
+    public static Result build(Bitmap src, int adjust, int contrast, int threshold, int mode) {
         Bitmap flat = flatten(src);
         int w = flat.getWidth();
         int h = flat.getHeight();
@@ -128,15 +135,25 @@ public final class Raster {
             for (int i = 0; i < n; i++) gray[i] = (byte) clut[gray[i] & 0xFF];
         }
 
+        int th = Math.max(0, Math.min(255, threshold));
         byte[] mono;
-        if (dither) {
-            mono = jjnDither(gray, w, h);
-        } else {
-            int th = Math.max(0, Math.min(255, threshold));
-            mono = new byte[n];
-            for (int i = 0; i < n; i++) {
-                mono[i] = (gray[i] & 0xFF) < th ? (byte) 1 : 0;
-            }
+        switch (mode) {
+            case DITHER_FS:
+                mono = floydSteinberg(gray, w, h, th);
+                break;
+            case DITHER_BAYER:
+                mono = bayer(gray, w, h, th);
+                break;
+            case DITHER_NONE:
+                mono = new byte[n];
+                for (int i = 0; i < n; i++) {
+                    mono[i] = (gray[i] & 0xFF) < th ? (byte) 1 : 0;
+                }
+                break;
+            case DITHER_APP:
+            default:
+                mono = jjnDither(gray, w, h);
+                break;
         }
 
         return new Result(pack(mono, w, h), preview(mono, w, h), h);
@@ -248,6 +265,53 @@ public final class Raster {
                     int nv = buf[idx] + d;
                     buf[idx] = nv > 255 ? 255 : (nv < 0 ? 0 : nv);
                 }
+            }
+        }
+        return out;
+    }
+
+    /** Floyd–Steinberg 误差扩散（7/16、3/16、5/16、1/16），移植自 BangPrint 旧项目 */
+    private static byte[] floydSteinberg(byte[] gray, int w, int h, int threshold) {
+        float[] buf = new float[gray.length];
+        for (int i = 0; i < gray.length; i++) buf[i] = gray[i] & 0xFF;
+        byte[] out = new byte[gray.length];
+        for (int y = 0; y < h; y++) {
+            for (int x = 0; x < w; x++) {
+                int i = y * w + x;
+                float old = buf[i];
+                float nv = old < threshold ? 0f : 255f;
+                out[i] = nv == 0f ? (byte) 1 : 0;
+                float err = old - nv;
+                buf[i] = nv;
+                if (x + 1 < w) buf[i + 1] += err * 7f / 16f;
+                if (y + 1 < h) {
+                    if (x > 0) buf[i + w - 1] += err * 3f / 16f;
+                    buf[i + w] += err * 5f / 16f;
+                    if (x + 1 < w) buf[i + w + 1] += err * 1f / 16f;
+                }
+            }
+        }
+        return out;
+    }
+
+    /** Bayer 8x8 有序抖动，移植自 BangPrint 旧项目 */
+    private static byte[] bayer(byte[] gray, int w, int h, int threshold) {
+        int[] matrix = {
+                0, 32, 8, 40, 2, 34, 10, 42,
+                48, 16, 56, 24, 50, 18, 58, 26,
+                12, 44, 4, 36, 14, 46, 6, 38,
+                60, 28, 52, 20, 62, 30, 54, 22,
+                3, 35, 11, 43, 1, 33, 9, 41,
+                51, 19, 59, 27, 49, 17, 57, 25,
+                15, 47, 7, 39, 13, 45, 5, 37,
+                63, 31, 55, 23, 61, 29, 53, 21
+        };
+        byte[] out = new byte[gray.length];
+        for (int y = 0; y < h; y++) {
+            for (int x = 0; x < w; x++) {
+                int i = y * w + x;
+                float adj = (gray[i] & 0xFF) + (matrix[(y & 7) * 8 + (x & 7)] - 32) * 4f;
+                out[i] = adj < threshold ? (byte) 1 : 0;
             }
         }
         return out;

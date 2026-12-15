@@ -91,7 +91,7 @@ public class MainActivity extends Activity implements PrinterLink.Listener {
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private final List<String> logLines = new ArrayList<>();
     private final Map<String, DeviceEntry> devices = new LinkedHashMap<>();
-    private final TextView[] ditherPills = new TextView[2];
+    private final TextView[] ditherPills = new TextView[4];
     private final TextView[] alignPills = new TextView[3];
 
     private PrinterLink link;
@@ -141,8 +141,6 @@ public class MainActivity extends Activity implements PrinterLink.Listener {
     private CheckBox autoBox;
     private CheckBox devBox;
     private TextView feedBtn;
-    private TextView manualFeedLabel;
-    private SeekBar manualFeedBar;
 
     // 打印参数（文字/图片页各自有控件，共用同一组值）
     private final List<TextView[]> densityGroups = new ArrayList<>();
@@ -157,12 +155,11 @@ public class MainActivity extends Activity implements PrinterLink.Listener {
     private int contrast = 100;       // 50..250
     private int threshold = 129;      // 0..255
     private float lineSpacing = 1.12f;
-    private int feedLines = 4;        // 打印完成后走纸，ESC d 1 行 ≈ 2.25mm
-    private int manualFeedLines = 8;  // 手动走纸按钮的走纸行数
+    private int feedLines = 4;        // 走纸长度（打印完成自动走 2 倍）
     private int textSizeSp = 26;
     private int textAlign = TextRenderer.ALIGN_LEFT;
     private boolean stable = true;
-    private boolean dither = true;
+    private int ditherMode = Raster.DITHER_APP;
     private boolean devMode;
     private boolean autoConnect = true;
     private boolean printing;
@@ -215,20 +212,18 @@ public class MainActivity extends Activity implements PrinterLink.Listener {
         prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         density = prefs.getInt("density", 0);
         feedLines = prefs.getInt("feed", 4);
-        manualFeedLines = prefs.getInt("manual_feed", 8);
         int settingsVersion = prefs.getInt("settings_version", 0);
-        if (settingsVersion < 4) {
-            // v1.4.0 起：打印完成默认走纸加长，手动走纸单独一组长度
+        if (settingsVersion < 5) {
+            // v1.5.0：默认走纸 4 行，打印完成自动走双倍
             feedLines = 4;
-            manualFeedLines = 8;
             prefs.edit()
                     .putInt("feed", feedLines)
-                    .putInt("manual_feed", manualFeedLines)
-                    .putInt("settings_version", 4)
+                    .putInt("settings_version", 5)
                     .apply();
         }
         stable = prefs.getBoolean("stable", true);
-        dither = prefs.getBoolean("dither", true);
+        ditherMode = prefs.getInt("dither_mode", prefs.getBoolean("dither", true)
+                ? Raster.DITHER_APP : Raster.DITHER_NONE);
         devMode = prefs.getBoolean("dev", false);
         autoConnect = prefs.getBoolean("auto", true);
         textSizeSp = prefs.getInt("text_size", 26);
@@ -965,28 +960,30 @@ public class MainActivity extends Activity implements PrinterLink.Listener {
 
         TextView ditherTitle = text("抖动算法", 12, MUTED, false);
         c.addView(ditherTitle);
-        LinearLayout ditherRow = new LinearLayout(this);
-        ditherRow.setOrientation(LinearLayout.HORIZONTAL);
-        ditherRow.setPadding(0, dp(8), 0, 0);
-        String[] ditherNames = {"抖动（照片）", "阈值（线稿）"};
-        for (int i = 0; i < 2; i++) {
-            final int idx = i;
-            TextView p = pill(ditherNames[i], false);
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0,
-                    ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-            if (i > 0) lp.leftMargin = dp(8);
-            p.setLayoutParams(lp);
-            p.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-            p.setOnClickListener(v -> {
-                dither = idx == 0;
-                prefs.edit().putBoolean("dither", dither).apply();
-                refreshDither();
-                previewLater();
-            });
-            ditherPills[i] = p;
-            ditherRow.addView(p);
+        String[] ditherNames = {"官方 JJN", "Floyd–Steinberg", "Bayer 8×8", "阈值"};
+        for (int rowIdx = 0; rowIdx < 2; rowIdx++) {
+            LinearLayout ditherRow = new LinearLayout(this);
+            ditherRow.setOrientation(LinearLayout.HORIZONTAL);
+            ditherRow.setPadding(0, dp(8), 0, 0);
+            for (int col = 0; col < 2; col++) {
+                final int idx = rowIdx * 2 + col;
+                TextView p = pill(ditherNames[idx], false);
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0,
+                        ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                if (col > 0) lp.leftMargin = dp(8);
+                p.setLayoutParams(lp);
+                p.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+                p.setOnClickListener(v -> {
+                    ditherMode = idx;
+                    prefs.edit().putInt("dither_mode", ditherMode).apply();
+                    refreshDither();
+                    previewLater();
+                });
+                ditherPills[idx] = p;
+                ditherRow.addView(p);
+            }
+            c.addView(ditherRow);
         }
-        c.addView(ditherRow);
 
         addDensityControl(c);
 
@@ -1138,21 +1135,6 @@ public class MainActivity extends Activity implements PrinterLink.Listener {
         });
         toolCard.addView(testPrint);
 
-        manualFeedLabel = text(manualFeedText(manualFeedLines), 12, MUTED, false);
-        manualFeedLabel.setPadding(0, dp(14), 0, dp(4));
-        toolCard.addView(manualFeedLabel);
-        manualFeedBar = seekBar(0, 20, manualFeedLines);
-        manualFeedBar.setOnSeekBarChangeListener(new SimpleSeek() {
-            @Override
-            public void onProgressChanged(SeekBar sb, int progress, boolean fromUser) {
-                if (!fromUser) return;
-                manualFeedLines = progress;
-                manualFeedLabel.setText(manualFeedText(manualFeedLines));
-                prefs.edit().putInt("manual_feed", manualFeedLines).apply();
-            }
-        });
-        toolCard.addView(manualFeedBar);
-
         feedBtn = pill("手动走纸", false);
         LinearLayout.LayoutParams flp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -1164,7 +1146,7 @@ public class MainActivity extends Activity implements PrinterLink.Listener {
 
         LinearLayout about = card("关于");
         addInfoRow(about, "应用", "BangPrint T02");
-        addInfoRow(about, "版本", "1.4.0");
+        addInfoRow(about, "版本", "1.5.0");
         addInfoRow(about, "机型", "Phomemo T02 · 384 点 / 203dpi");
         addInfoRow(about, "协议", "蓝牙 SPP · ESC/POS GS v 0");
         addInfoRow(about, "走纸", "任务内 ESC d，1 行约 2.25mm");
@@ -1224,8 +1206,8 @@ public class MainActivity extends Activity implements PrinterLink.Listener {
         final int useThreshold = textMode ? 129 : threshold;
         // 文字一律用浓浓度，图片按图片页的浓度选择
         final int useDensity = textMode ? 2 : density;
-        final int useFeed = feedLines;
-        final boolean useDither = textMode ? false : dither;
+        final int useFeed = feedLines * 2; // 打印完成自动走：基础长度 + 一次手动走纸长度
+        final int useDither = textMode ? Raster.DITHER_NONE : ditherMode;
         final boolean useStable = stable;
 
         printing = true;
@@ -1271,7 +1253,7 @@ public class MainActivity extends Activity implements PrinterLink.Listener {
     private void feedOnly() {
         if (printing) return;
         if (!checkConnected()) return;
-        final int lines = manualFeedLines;
+        final int lines = feedLines;
         io.execute(() -> {
             try {
                 link.send(PrintJob.header(0));
@@ -1334,7 +1316,8 @@ public class MainActivity extends Activity implements PrinterLink.Listener {
         final int useContrast = textMode ? 100 : contrast;
         final int useThreshold = textMode ? 129 : threshold;
         io.execute(() -> {
-            Raster.Result r = Raster.build(src, useAdjust, useContrast, useThreshold, textMode ? false : dither);
+            Raster.Result r = Raster.build(src, useAdjust, useContrast, useThreshold,
+                    textMode ? Raster.DITHER_NONE : ditherMode);
             ui.post(() -> {
                 if (gen != previewGen) return;
                 showResult(textMode, r);
@@ -1359,10 +1342,28 @@ public class MainActivity extends Activity implements PrinterLink.Listener {
     // ------------------------------------------------------------- 图片源
 
     private void pickImage() {
-        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-        i.addCategory(Intent.CATEGORY_OPENABLE);
-        i.setType("image/*");
+        // 优先调用系统图库（Android 13+ 的 Photo Picker）
+        if (Build.VERSION.SDK_INT >= 33) {
+            try {
+                Intent i = new Intent(android.provider.MediaStore.ACTION_PICK_IMAGES);
+                i.setType("image/*");
+                startActivityForResult(i, REQ_PICK_IMAGE);
+                return;
+            } catch (Exception ignored) {
+            }
+        }
         try {
+            Intent i = new Intent(Intent.ACTION_PICK,
+                    android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI);
+            i.setType("image/*");
+            startActivityForResult(i, REQ_PICK_IMAGE);
+            return;
+        } catch (Exception ignored) {
+        }
+        try {
+            Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            i.addCategory(Intent.CATEGORY_OPENABLE);
+            i.setType("image/*");
             startActivityForResult(i, REQ_PICK_IMAGE);
         } catch (Exception e) {
             toast("没有可用的图片选择器");
@@ -1796,7 +1797,7 @@ public class MainActivity extends Activity implements PrinterLink.Listener {
 
     private void refreshDither() {
         for (int i = 0; i < ditherPills.length; i++) {
-            styleChoice(ditherPills[i], (i == 0) == dither);
+            styleChoice(ditherPills[i], i == ditherMode);
         }
     }
 
@@ -1817,13 +1818,9 @@ public class MainActivity extends Activity implements PrinterLink.Listener {
     }
 
     private String feedText(int lines) {
-        return "打完走纸  " + lines + " 行（约 "
-                + String.format(Locale.US, "%.1f", lines * 2.25f) + " mm）";
-    }
-
-    private String manualFeedText(int lines) {
-        return "手动走纸长度  " + lines + " 行（约 "
-                + String.format(Locale.US, "%.1f", lines * 2.25f) + " mm）";
+        return "走纸长度  " + lines + " 行（约 "
+                + String.format(Locale.US, "%.1f", lines * 2.25f)
+                + " mm）· 打印完成自动走双倍";
     }
 
     // ------------------------------------------------------------- 日志
