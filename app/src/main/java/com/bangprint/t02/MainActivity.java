@@ -69,6 +69,7 @@ public class MainActivity extends Activity implements PrinterLink.Listener {
 
     private static final int REQ_PICK_IMAGE = 1001;
     private static final int REQ_PERM = 1002;
+    private static final int REQ_EDIT_IMAGE = 1003;
     private static final String PREFS = "t02";
 
     private static final int BG = 0xFF0E1116;
@@ -150,6 +151,7 @@ public class MainActivity extends Activity implements PrinterLink.Listener {
 
     // 状态
     private Bitmap sourceImage;
+    private Uri editOutputUri;
     private int activeTab = 0;
     private int density = 0;          // 0=淡 1=适中 2=浓
     private int adjust = 0;           // -100..100
@@ -975,13 +977,22 @@ public class MainActivity extends Activity implements PrinterLink.Listener {
         pickBtn.setLayoutParams(new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         pickBtn.setOnClickListener(v -> pickImage());
+        TextView editBtn = pill("编辑图片", false);
+        LinearLayout.LayoutParams elp = new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        elp.leftMargin = dp(8);
+        editBtn.setLayoutParams(elp);
+        editBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        editBtn.setOnClickListener(v -> editImage());
         TextView testBtn = pill("测试图案", false);
         LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         tlp.leftMargin = dp(8);
         testBtn.setLayoutParams(tlp);
+        testBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         testBtn.setOnClickListener(v -> loadTestPattern());
         actions.addView(pickBtn);
+        actions.addView(editBtn);
         actions.addView(testBtn);
         s.content.addView(actions);
 
@@ -1075,7 +1086,7 @@ public class MainActivity extends Activity implements PrinterLink.Listener {
 
         addFeedControl(c);
 
-        imagePreview = previewView(360);
+        imagePreview = previewView(0);
         LinearLayout.LayoutParams iplp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         iplp.topMargin = dp(14);
@@ -1175,7 +1186,7 @@ public class MainActivity extends Activity implements PrinterLink.Listener {
 
         LinearLayout about = card("关于");
         addInfoRow(about, "应用", "BangPrint T02");
-        addInfoRow(about, "版本", "1.8.0");
+        addInfoRow(about, "版本", "1.9.0");
         addInfoRow(about, "机型", "Phomemo T02 · 384 点 / 203dpi");
         addInfoRow(about, "协议", "蓝牙 SPP · ESC/POS GS v 0");
         addInfoRow(about, "走纸", "空白光栅精确走纸（ESC d 在 T02 上被忽略）");
@@ -1373,6 +1384,37 @@ public class MainActivity extends Activity implements PrinterLink.Listener {
 
     // ------------------------------------------------------------- 图片源
 
+    /** 调系统图片编辑器（ACTION_EDIT），编辑结果写回 cache/shared/edit_out.png */
+    private void editImage() {
+        if (sourceImage == null) {
+            toast("请先选择图片");
+            return;
+        }
+        try {
+            java.io.File dir = new java.io.File(getCacheDir(), "shared");
+            if (!dir.exists() && !dir.mkdirs()) throw new IOException("无法创建缓存目录");
+            java.io.File srcFile = new java.io.File(dir, "edit_src.png");
+            try (java.io.FileOutputStream out = new java.io.FileOutputStream(srcFile)) {
+                sourceImage.compress(Bitmap.CompressFormat.PNG, 100, out);
+            }
+            java.io.File outFile = new java.io.File(dir, "edit_out.png");
+            if (outFile.exists()) outFile.delete();
+
+            Uri srcUri = SimpleFileProvider.uriFor("edit_src.png");
+            Uri outUri = SimpleFileProvider.uriFor("edit_out.png");
+            editOutputUri = outUri;
+
+            Intent i = new Intent(Intent.ACTION_EDIT);
+            i.setDataAndType(srcUri, "image/*");
+            i.putExtra(android.provider.MediaStore.EXTRA_OUTPUT, outUri);
+            i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+            startActivityForResult(i, REQ_EDIT_IMAGE);
+        } catch (Exception e) {
+            toast("打开图片编辑器失败：" + e.getMessage());
+        }
+    }
+
     private void pickImage() {
         // 优先调用系统图库（Android 13+ 的 Photo Picker）
         if (Build.VERSION.SDK_INT >= 33) {
@@ -1405,6 +1447,36 @@ public class MainActivity extends Activity implements PrinterLink.Listener {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+
+        if (requestCode == REQ_EDIT_IMAGE) {
+            if (resultCode != RESULT_OK) return;
+            final Uri out = editOutputUri;
+            io.execute(() -> {
+                Bitmap bmp = null;
+                try {
+                    if (out != null) bmp = loadBitmap(out);
+                } catch (Exception ignored) {
+                }
+                if (bmp == null && data != null && data.getData() != null) {
+                    try {
+                        bmp = loadBitmap(data.getData());
+                    } catch (Exception ignored) {
+                    }
+                }
+                final Bitmap edited = bmp;
+                ui.post(() -> {
+                    if (edited != null) {
+                        sourceImage = edited;
+                        selectTab(2);
+                        log("图片编辑完成：" + edited.getWidth() + "×" + edited.getHeight());
+                    } else {
+                        toast("没有拿到编辑结果");
+                    }
+                });
+            });
+            return;
+        }
+
         if (requestCode != REQ_PICK_IMAGE || resultCode != RESULT_OK) return;
         if (data == null || data.getData() == null) return;
         final Uri uri = data.getData();
@@ -1727,7 +1799,7 @@ public class MainActivity extends Activity implements PrinterLink.Listener {
         ImageView iv = new ImageView(this);
         iv.setAdjustViewBounds(true);
         iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        iv.setMaxHeight(dp(maxHeightDp));
+        if (maxHeightDp > 0) iv.setMaxHeight(dp(maxHeightDp));
         iv.setMinimumHeight(dp(90));
         iv.setPadding(dp(6), dp(6), dp(6), dp(6));
         iv.setBackground(roundRect(CARD2, dp(10), dp(1), STROKE));
