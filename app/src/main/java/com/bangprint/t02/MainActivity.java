@@ -93,6 +93,7 @@ public class MainActivity extends Activity implements PrinterLink.Listener {
     private final Map<String, DeviceEntry> devices = new LinkedHashMap<>();
     private final TextView[] ditherPills = new TextView[4];
     private final TextView[] alignPills = new TextView[3];
+    private final TextView[] flowPills = new TextView[2];
 
     private PrinterLink link;
     private BluetoothAdapter adapter;
@@ -158,6 +159,7 @@ public class MainActivity extends Activity implements PrinterLink.Listener {
     private int feedLines = 4;        // 走纸长度（打印完成自动走 2 倍）
     private int textSizeSp = 26;
     private int textAlign = TextRenderer.ALIGN_LEFT;
+    private int textFlow = TextRenderer.FLOW_HORIZONTAL;
     private boolean stable = true;
     private int ditherMode = Raster.DITHER_APP;
     private boolean devMode;
@@ -228,6 +230,7 @@ public class MainActivity extends Activity implements PrinterLink.Listener {
         autoConnect = prefs.getBoolean("auto", true);
         textSizeSp = prefs.getInt("text_size", 26);
         textAlign = prefs.getInt("text_align", TextRenderer.ALIGN_LEFT);
+        textFlow = prefs.getInt("text_flow", TextRenderer.FLOW_HORIZONTAL);
         adjust = prefs.getInt("adjust", 0);
         contrast = prefs.getInt("contrast", 100);
         threshold = prefs.getInt("threshold", 129);
@@ -306,6 +309,7 @@ public class MainActivity extends Activity implements PrinterLink.Listener {
         refreshDensity();
         refreshDither();
         refreshAlign();
+        refreshFlow();
         applyDevMode();
         selectTab(0);
     }
@@ -898,6 +902,31 @@ public class MainActivity extends Activity implements PrinterLink.Listener {
         }
         c.addView(alignRow);
 
+        TextView flowTitle = text("排版", 12, MUTED, false);
+        flowTitle.setPadding(0, dp(12), 0, dp(4));
+        c.addView(flowTitle);
+        LinearLayout flowRow = new LinearLayout(this);
+        flowRow.setOrientation(LinearLayout.HORIZONTAL);
+        String[] flowNames = {"横排", "竖排"};
+        for (int i = 0; i < 2; i++) {
+            final int idx = i;
+            TextView p = pill(flowNames[i], false);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            if (i > 0) lp.leftMargin = dp(8);
+            p.setLayoutParams(lp);
+            p.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+            p.setOnClickListener(v -> {
+                textFlow = idx;
+                prefs.edit().putInt("text_flow", textFlow).apply();
+                refreshFlow();
+                previewLater();
+            });
+            flowPills[i] = p;
+            flowRow.addView(p);
+        }
+        c.addView(flowRow);
+
         addFeedControl(c);
 
         textPreview = previewView(300);
@@ -1146,7 +1175,7 @@ public class MainActivity extends Activity implements PrinterLink.Listener {
 
         LinearLayout about = card("关于");
         addInfoRow(about, "应用", "BangPrint T02");
-        addInfoRow(about, "版本", "1.7.1");
+        addInfoRow(about, "版本", "1.8.0");
         addInfoRow(about, "机型", "Phomemo T02 · 384 点 / 203dpi");
         addInfoRow(about, "协议", "蓝牙 SPP · ESC/POS GS v 0");
         addInfoRow(about, "走纸", "空白光栅精确走纸（ESC d 在 T02 上被忽略）");
@@ -1287,7 +1316,8 @@ public class MainActivity extends Activity implements PrinterLink.Listener {
         String s = textInput.getText().toString();
         if (TextUtils.isEmpty(s.trim())) return null;
         float px = textSizeSp * getResources().getDisplayMetrics().scaledDensity;
-        return TextRenderer.render(s, px, textAlign, getResources().getDisplayMetrics().density, lineSpacing);
+        return TextRenderer.render(s, px, textAlign, getResources().getDisplayMetrics().density,
+                lineSpacing, textFlow);
     }
 
     // ------------------------------------------------------------- 预览
@@ -1806,6 +1836,12 @@ public class MainActivity extends Activity implements PrinterLink.Listener {
     private void refreshAlign() {
         for (int i = 0; i < alignPills.length; i++) {
             styleChoice(alignPills[i], i == textAlign);
+        }
+    }
+
+    private void refreshFlow() {
+        for (int i = 0; i < flowPills.length; i++) {
+            styleChoice(flowPills[i], i == textFlow);
         }
     }
 
