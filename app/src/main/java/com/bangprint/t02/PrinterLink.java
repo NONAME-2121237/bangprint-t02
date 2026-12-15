@@ -43,6 +43,7 @@ public final class PrinterLink {
     private volatile int chunkSize = 1024;
     private volatile int chunkDelayMs = 4;
     private volatile String deviceName = "";
+    private volatile String deviceAddress = "";
     private Listener listener;
 
     public void setListener(Listener l) {
@@ -63,6 +64,10 @@ public final class PrinterLink {
         return deviceName;
     }
 
+    public String deviceAddress() {
+        return deviceAddress;
+    }
+
     public void connect(BluetoothDevice device) throws IOException {
         close();
         BluetoothAdapter adapter = BluetoothAdapter.getDefaultAdapter();
@@ -73,6 +78,7 @@ public final class PrinterLink {
         this.input = s.getInputStream();
         this.output = s.getOutputStream();
         this.deviceName = device.getName() != null ? device.getName() : device.getAddress();
+        this.deviceAddress = device.getAddress();
         this.running = true;
         final int gen = ++generation;
         this.reader = new Thread(() -> readLoop(gen), "t02-reader");
@@ -216,6 +222,7 @@ public final class PrinterLink {
         output = null;
         socket = null;
         deviceName = "";
+        deviceAddress = "";
         doneLatch.countDown();
     }
 }

@@ -1,6 +1,22 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
 }
+
+// 本地签名配置（keystore/ 已在 .gitignore 中；CI 通过 GitHub Secrets 注入同名环境变量）
+val localSigning = Properties().apply {
+    val f = rootProject.file("keystore/release.properties")
+    if (f.exists()) f.inputStream().use { load(it) }
+}
+val releaseStore = System.getenv("KEYSTORE_FILE")?.let { rootProject.file(it) }
+    ?: rootProject.file("keystore/release.keystore")
+val releaseStorePassword = System.getenv("KEYSTORE_PASSWORD")
+    ?: localSigning.getProperty("storePassword")
+val releaseKeyAlias = System.getenv("KEY_ALIAS")
+    ?: localSigning.getProperty("keyAlias", "bangprint")
+val releaseKeyPassword = System.getenv("KEY_PASSWORD")
+    ?: localSigning.getProperty("keyPassword")
 
 android {
     namespace = "com.bangprint.t02"
@@ -10,8 +26,8 @@ android {
         applicationId = "com.bangprint.t02"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.2.0"
     }
 
     signingConfigs {
@@ -25,6 +41,14 @@ android {
                 keyPassword = "android"
             }
         }
+        create("release") {
+            if (releaseStore.exists() && !releaseStorePassword.isNullOrEmpty()) {
+                storeFile = releaseStore
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
     }
 
     buildTypes {
@@ -33,7 +57,11 @@ android {
         }
         getByName("release") {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = if (releaseStore.exists() && !releaseStorePassword.isNullOrEmpty()) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
         }
     }
 
