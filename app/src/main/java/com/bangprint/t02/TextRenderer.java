@@ -20,6 +20,11 @@ public final class TextRenderer {
     }
 
     public static Bitmap render(String text, float textSizePx, int align, float density) {
+        return render(text, textSizePx, align, density, 1.12f);
+    }
+
+    public static Bitmap render(String text, float textSizePx, int align, float density,
+                                float lineSpacing) {
         int width = Raster.WIDTH;
         int margin = Math.max(8, Math.round(10 * density));
         int contentW = width - margin * 2;
@@ -39,7 +44,7 @@ public final class TextRenderer {
                 .obtain(body, 0, body.length(), paint, contentW)
                 .setAlignment(la)
                 .setIncludePad(false)
-                .setLineSpacing(0f, 1.12f)
+                .setLineSpacing(0f, Math.max(0.8f, lineSpacing))
                 .build();
 
         int h = Math.max(1, layout.getHeight() + margin * 2);

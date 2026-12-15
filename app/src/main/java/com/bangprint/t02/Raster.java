@@ -51,9 +51,17 @@ public final class Raster {
     /**
      * @param src     源图（任意尺寸，内部按 384 点宽等比缩放）
      * @param adjust  「图片调整」-100..100，正数更黑
-     * @param dither  true=JJN 误差扩散（照片）；false=硬阈值 129（文字/线稿更清晰）
+     * @param dither  true=JJN 误差扩散（照片）；false=硬阈值（文字/线稿更清晰）
      */
     public static Result build(Bitmap src, int adjust, boolean dither) {
+        return build(src, adjust, 100, 129, dither);
+    }
+
+    /**
+     * @param contrast 对比度 50..250（100=原始）
+     * @param threshold 阈值模式下的黑白分界 0..255（默认 129）
+     */
+    public static Result build(Bitmap src, int adjust, int contrast, int threshold, boolean dither) {
         Bitmap flat = flatten(src);
         int w = flat.getWidth();
         int h = flat.getHeight();
@@ -109,13 +117,25 @@ public final class Raster {
             }
         }
 
+        // 对比度（在灰度上做，100=原始）
+        if (contrast != 100) {
+            int c = Math.max(50, Math.min(250, contrast));
+            int[] clut = new int[256];
+            for (int v = 0; v < 256; v++) {
+                int out = Math.round((v - 128) * (c / 100f) + 128);
+                clut[v] = Math.max(0, Math.min(255, out));
+            }
+            for (int i = 0; i < n; i++) gray[i] = (byte) clut[gray[i] & 0xFF];
+        }
+
         byte[] mono;
         if (dither) {
             mono = jjnDither(gray, w, h);
         } else {
+            int th = Math.max(0, Math.min(255, threshold));
             mono = new byte[n];
             for (int i = 0; i < n; i++) {
-                mono[i] = (gray[i] & 0xFF) < 129 ? (byte) 1 : 0;
+                mono[i] = (gray[i] & 0xFF) < th ? (byte) 1 : 0;
             }
         }
 

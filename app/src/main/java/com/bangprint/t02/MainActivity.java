@@ -91,7 +91,6 @@ public class MainActivity extends Activity implements PrinterLink.Listener {
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private final List<String> logLines = new ArrayList<>();
     private final Map<String, DeviceEntry> devices = new LinkedHashMap<>();
-    private final TextView[] densityPills = new TextView[3];
     private final TextView[] ditherPills = new TextView[2];
     private final TextView[] alignPills = new TextView[3];
 
@@ -123,6 +122,7 @@ public class MainActivity extends Activity implements PrinterLink.Listener {
     private EditText textInput;
     private TextView textSizeLabel;
     private SeekBar textSizeBar;
+    private TextView lineSpacingLabel;
     private ImageView textPreview;
     private TextView textInfo;
     private TextView printTextBtn;
@@ -132,21 +132,29 @@ public class MainActivity extends Activity implements PrinterLink.Listener {
     private TextView imageInfo;
     private TextView adjustLabel;
     private SeekBar adjustBar;
+    private TextView contrastLabel;
+    private TextView thresholdLabel;
     private TextView printImageBtn;
 
     // 设置页
-    private TextView feedLabel;
-    private SeekBar feedBar;
     private CheckBox stableBox;
     private CheckBox autoBox;
     private CheckBox devBox;
     private TextView feedBtn;
+
+    // 打印参数（文字/图片页各自有控件，共用同一组值）
+    private final List<TextView[]> densityGroups = new ArrayList<>();
+    private final List<TextView> feedLabels = new ArrayList<>();
+    private final List<SeekBar> feedBars = new ArrayList<>();
 
     // 状态
     private Bitmap sourceImage;
     private int activeTab = 0;
     private int density = 0;          // 0=淡 1=适中 2=浓
     private int adjust = 0;           // -100..100
+    private int contrast = 100;       // 50..250
+    private int threshold = 129;      // 0..255
+    private float lineSpacing = 1.12f;
     private int feedLines = 2;        // ESC d 1 行 ≈ 2.25mm
     private int textSizeSp = 26;
     private int textAlign = TextRenderer.ALIGN_LEFT;
@@ -211,6 +219,9 @@ public class MainActivity extends Activity implements PrinterLink.Listener {
         textSizeSp = prefs.getInt("text_size", 26);
         textAlign = prefs.getInt("text_align", TextRenderer.ALIGN_LEFT);
         adjust = prefs.getInt("adjust", 0);
+        contrast = prefs.getInt("contrast", 100);
+        threshold = prefs.getInt("threshold", 129);
+        lineSpacing = prefs.getFloat("line_spacing", 1.12f);
 
         link = new PrinterLink();
         link.setListener(this);
@@ -782,7 +793,7 @@ public class MainActivity extends Activity implements PrinterLink.Listener {
     // ------------------------------------------------------------- 文字页
 
     private Screen buildTextScreen() {
-        Screen s = newScreen("文字", "按 384 点宽重新排版 · 阈值二值化");
+        Screen s = newScreen("文字", "按 384 点宽重新排版 · 文字固定浓浓度");
 
         LinearLayout c = card(null);
         textInput = new EditText(this);
@@ -835,6 +846,25 @@ public class MainActivity extends Activity implements PrinterLink.Listener {
         });
         c.addView(textSizeBar);
 
+        lineSpacingLabel = text(lineSpacingText(lineSpacing), 12, MUTED, false);
+        lineSpacingLabel.setPadding(0, dp(12), 0, dp(4));
+        c.addView(lineSpacingLabel);
+        SeekBar lineBar = seekBar(80, 200, Math.round(lineSpacing * 100));
+        lineBar.setOnSeekBarChangeListener(new SimpleSeek() {
+            @Override
+            public void onProgressChanged(SeekBar sb, int progress, boolean fromUser) {
+                lineSpacing = progress / 100f;
+                lineSpacingLabel.setText(lineSpacingText(lineSpacing));
+                prefs.edit().putFloat("line_spacing", lineSpacing).apply();
+            }
+
+            @Override
+            public void onStopTrackingTouch(SeekBar sb) {
+                previewLater();
+            }
+        });
+        c.addView(lineBar);
+
         LinearLayout alignRow = new LinearLayout(this);
         alignRow.setOrientation(LinearLayout.HORIZONTAL);
         alignRow.setPadding(0, dp(10), 0, 0);
@@ -858,10 +888,12 @@ public class MainActivity extends Activity implements PrinterLink.Listener {
         }
         c.addView(alignRow);
 
+        addFeedControl(c);
+
         textPreview = previewView(300);
         LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        tp.topMargin = dp(12);
+        tp.topMargin = dp(14);
         textPreview.setLayoutParams(tp);
         c.addView(textPreview);
 
@@ -881,16 +913,13 @@ public class MainActivity extends Activity implements PrinterLink.Listener {
     private Screen buildImageScreen() {
         Screen s = newScreen("图片", "JJN 误差扩散 · 384 点 1bpp");
 
-        LinearLayout c = card(null);
-        imagePreview = previewView(360);
-        c.addView(imagePreview);
-        imageInfo = text("尚未选择图片", 11, MUTED, false);
-        imageInfo.setPadding(0, dp(8), 0, dp(10));
-        c.addView(imageInfo);
-
-        LinearLayout pickRow = new LinearLayout(this);
-        pickRow.setOrientation(LinearLayout.HORIZONTAL);
-        TextView pickBtn = pill("选择图片", false);
+        LinearLayout actions = new LinearLayout(this);
+        actions.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        alp.topMargin = dp(14);
+        actions.setLayoutParams(alp);
+        TextView pickBtn = pill("选择图片", true);
         pickBtn.setLayoutParams(new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         pickBtn.setOnClickListener(v -> pickImage());
@@ -900,9 +929,38 @@ public class MainActivity extends Activity implements PrinterLink.Listener {
         tlp.leftMargin = dp(8);
         testBtn.setLayoutParams(tlp);
         testBtn.setOnClickListener(v -> loadTestPattern());
-        pickRow.addView(pickBtn);
-        pickRow.addView(testBtn);
-        c.addView(pickRow);
+        actions.addView(pickBtn);
+        actions.addView(testBtn);
+        s.content.addView(actions);
+
+        LinearLayout c = card(null);
+
+        TextView ditherTitle = text("抖动算法", 12, MUTED, false);
+        c.addView(ditherTitle);
+        LinearLayout ditherRow = new LinearLayout(this);
+        ditherRow.setOrientation(LinearLayout.HORIZONTAL);
+        ditherRow.setPadding(0, dp(8), 0, 0);
+        String[] ditherNames = {"抖动（照片）", "阈值（线稿）"};
+        for (int i = 0; i < 2; i++) {
+            final int idx = i;
+            TextView p = pill(ditherNames[i], false);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            if (i > 0) lp.leftMargin = dp(8);
+            p.setLayoutParams(lp);
+            p.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+            p.setOnClickListener(v -> {
+                dither = idx == 0;
+                prefs.edit().putBoolean("dither", dither).apply();
+                refreshDither();
+                previewLater();
+            });
+            ditherPills[i] = p;
+            ditherRow.addView(p);
+        }
+        c.addView(ditherRow);
+
+        addDensityControl(c);
 
         adjustLabel = text(adjustText(adjust), 12, MUTED, false);
         adjustLabel.setPadding(0, dp(14), 0, dp(4));
@@ -923,11 +981,57 @@ public class MainActivity extends Activity implements PrinterLink.Listener {
         });
         c.addView(adjustBar);
 
-        printImageBtn = pill("打印图片", true);
-        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(
+        contrastLabel = text(contrastText(contrast), 12, MUTED, false);
+        contrastLabel.setPadding(0, dp(12), 0, dp(4));
+        c.addView(contrastLabel);
+        SeekBar contrastBar = seekBar(50, 250, contrast);
+        contrastBar.setOnSeekBarChangeListener(new SimpleSeek() {
+            @Override
+            public void onProgressChanged(SeekBar sb, int progress, boolean fromUser) {
+                contrast = progress;
+                contrastLabel.setText(contrastText(contrast));
+                prefs.edit().putInt("contrast", contrast).apply();
+            }
+
+            @Override
+            public void onStopTrackingTouch(SeekBar sb) {
+                previewLater();
+            }
+        });
+        c.addView(contrastBar);
+
+        thresholdLabel = text(thresholdText(threshold), 12, MUTED, false);
+        thresholdLabel.setPadding(0, dp(12), 0, dp(4));
+        c.addView(thresholdLabel);
+        SeekBar thresholdBar = seekBar(0, 255, threshold);
+        thresholdBar.setOnSeekBarChangeListener(new SimpleSeek() {
+            @Override
+            public void onProgressChanged(SeekBar sb, int progress, boolean fromUser) {
+                threshold = progress;
+                thresholdLabel.setText(thresholdText(threshold));
+                prefs.edit().putInt("threshold", threshold).apply();
+            }
+
+            @Override
+            public void onStopTrackingTouch(SeekBar sb) {
+                previewLater();
+            }
+        });
+        c.addView(thresholdBar);
+
+        addFeedControl(c);
+
+        imagePreview = previewView(360);
+        LinearLayout.LayoutParams iplp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        plp.topMargin = dp(10);
-        printImageBtn.setLayoutParams(plp);
+        iplp.topMargin = dp(14);
+        imagePreview.setLayoutParams(iplp);
+        c.addView(imagePreview);
+        imageInfo = text("尚未选择图片", 11, MUTED, false);
+        imageInfo.setPadding(0, dp(8), 0, dp(10));
+        c.addView(imageInfo);
+
+        printImageBtn = pill("打印图片", true);
         printImageBtn.setOnClickListener(v -> doPrint(false));
         c.addView(printImageBtn);
         s.content.addView(c);
@@ -935,82 +1039,26 @@ public class MainActivity extends Activity implements PrinterLink.Listener {
     }
 
     private String adjustText(int v) {
-        return "图片亮度调整  " + (v > 0 ? "+" : "") + v
+        return "亮度调整  " + (v > 0 ? "+" : "") + v
                 + (v == 0 ? "（原始）" : v > 0 ? "（更黑）" : "（更淡）");
+    }
+
+    private String contrastText(int v) {
+        return "对比度  " + v + "%" + (v == 100 ? "（原始）" : "");
+    }
+
+    private String thresholdText(int v) {
+        return "阈值  " + v + "（阈值模式生效）";
+    }
+
+    private String lineSpacingText(float v) {
+        return "行距  " + String.format(Locale.US, "%.2f", v) + " 倍";
     }
 
     // ------------------------------------------------------------- 设置页
 
     private Screen buildSettingsScreen() {
-        Screen s = newScreen("设置", "打印参数、连接行为与调试");
-
-        LinearLayout printCard = card("打印参数");
-        LinearLayout densityRow = new LinearLayout(this);
-        densityRow.setOrientation(LinearLayout.HORIZONTAL);
-        densityRow.setPadding(0, dp(10), 0, 0);
-        String[] densityNames = {"淡（默认）", "适中", "浓"};
-        for (int i = 0; i < 3; i++) {
-            final int idx = i;
-            TextView p = pill(densityNames[i], false);
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0,
-                    ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-            if (i > 0) lp.leftMargin = dp(8);
-            p.setLayoutParams(lp);
-            p.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-            p.setOnClickListener(v -> {
-                density = idx;
-                prefs.edit().putInt("density", density).apply();
-                refreshDensity();
-            });
-            densityPills[i] = p;
-            densityRow.addView(p);
-        }
-        printCard.addView(densityRow);
-
-        LinearLayout ditherRow = new LinearLayout(this);
-        ditherRow.setOrientation(LinearLayout.HORIZONTAL);
-        ditherRow.setPadding(0, dp(10), 0, 0);
-        String[] ditherNames = {"抖动（照片）", "阈值（线稿）"};
-        for (int i = 0; i < 2; i++) {
-            final int idx = i;
-            TextView p = pill(ditherNames[i], false);
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0,
-                    ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-            if (i > 0) lp.leftMargin = dp(8);
-            p.setLayoutParams(lp);
-            p.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-            p.setOnClickListener(v -> {
-                dither = idx == 0;
-                prefs.edit().putBoolean("dither", dither).apply();
-                refreshDither();
-                previewLater();
-            });
-            ditherPills[i] = p;
-            ditherRow.addView(p);
-        }
-        printCard.addView(ditherRow);
-
-        feedLabel = text(feedText(feedLines), 12, MUTED, false);
-        feedLabel.setPadding(0, dp(14), 0, dp(4));
-        printCard.addView(feedLabel);
-        feedBar = seekBar(0, 10, feedLines);
-        feedBar.setOnSeekBarChangeListener(new SimpleSeek() {
-            @Override
-            public void onProgressChanged(SeekBar sb, int progress, boolean fromUser) {
-                feedLines = progress;
-                feedLabel.setText(feedText(feedLines));
-                prefs.edit().putInt("feed", feedLines).apply();
-            }
-        });
-        printCard.addView(feedBar);
-
-        stableBox = checkBox("稳定发送（512 字节/包，长图防丢数据）", stable);
-        stableBox.setOnCheckedChangeListener((b, checked) -> {
-            stable = checked;
-            prefs.edit().putBoolean("stable", checked).apply();
-        });
-        printCard.addView(stableBox);
-        s.content.addView(printCard);
+        Screen s = newScreen("设置", "连接行为、开发者选项与关于");
 
         LinearLayout connCard = card("连接");
         autoBox = checkBox("自动连接上次使用的打印机", autoConnect);
@@ -1019,6 +1067,13 @@ public class MainActivity extends Activity implements PrinterLink.Listener {
             prefs.edit().putBoolean("auto", checked).apply();
         });
         connCard.addView(autoBox);
+
+        stableBox = checkBox("稳定发送（512 字节/包，长图防丢数据）", stable);
+        stableBox.setOnCheckedChangeListener((b, checked) -> {
+            stable = checked;
+            prefs.edit().putBoolean("stable", checked).apply();
+        });
+        connCard.addView(stableBox);
 
         devBox = checkBox("开发者选项（显示日志与全部蓝牙设备）", devMode);
         devBox.setOnCheckedChangeListener((b, checked) -> {
@@ -1053,7 +1108,7 @@ public class MainActivity extends Activity implements PrinterLink.Listener {
 
         LinearLayout about = card("关于");
         addInfoRow(about, "应用", "BangPrint T02");
-        addInfoRow(about, "版本", "1.2.0");
+        addInfoRow(about, "版本", "1.3.0");
         addInfoRow(about, "机型", "Phomemo T02 · 384 点 / 203dpi");
         addInfoRow(about, "协议", "蓝牙 SPP · ESC/POS GS v 0");
         addInfoRow(about, "走纸", "任务内 ESC d，1 行约 2.25mm");
@@ -1109,7 +1164,10 @@ public class MainActivity extends Activity implements PrinterLink.Listener {
 
         final Bitmap source = src;
         final int useAdjust = textMode ? 0 : adjust;
-        final int useDensity = density;
+        final int useContrast = textMode ? 100 : contrast;
+        final int useThreshold = textMode ? 129 : threshold;
+        // 文字一律用浓浓度，图片按图片页的浓度选择
+        final int useDensity = textMode ? 2 : density;
         final int useFeed = feedLines;
         final boolean useDither = textMode ? false : dither;
         final boolean useStable = stable;
@@ -1120,7 +1178,7 @@ public class MainActivity extends Activity implements PrinterLink.Listener {
 
         io.execute(() -> {
             try {
-                Raster.Result r = Raster.build(source, useAdjust, useDither);
+                Raster.Result r = Raster.build(source, useAdjust, useContrast, useThreshold, useDither);
                 ui.post(() -> showResult(textMode, r));
                 log("光栅：" + r.rows + " 行 / " + r.heightMm() + "mm / " + r.data.length + " 字节");
 
@@ -1189,7 +1247,7 @@ public class MainActivity extends Activity implements PrinterLink.Listener {
         String s = textInput.getText().toString();
         if (TextUtils.isEmpty(s.trim())) return null;
         float px = textSizeSp * getResources().getDisplayMetrics().scaledDensity;
-        return TextRenderer.render(s, px, textAlign, getResources().getDisplayMetrics().density);
+        return TextRenderer.render(s, px, textAlign, getResources().getDisplayMetrics().density, lineSpacing);
     }
 
     // ------------------------------------------------------------- 预览
@@ -1217,8 +1275,10 @@ public class MainActivity extends Activity implements PrinterLink.Listener {
             return;
         }
         final int useAdjust = textMode ? 0 : adjust;
+        final int useContrast = textMode ? 100 : contrast;
+        final int useThreshold = textMode ? 129 : threshold;
         io.execute(() -> {
-            Raster.Result r = Raster.build(src, useAdjust, textMode ? false : dither);
+            Raster.Result r = Raster.build(src, useAdjust, useContrast, useThreshold, textMode ? false : dither);
             ui.post(() -> {
                 if (gen != previewGen) return;
                 showResult(textMode, r);
@@ -1608,9 +1668,73 @@ public class MainActivity extends Activity implements PrinterLink.Listener {
         return Math.round(v * getResources().getDisplayMetrics().density);
     }
 
+    /** 打印页内的浓度选项（文字页不使用，文字固定浓） */
+    private void addDensityControl(LinearLayout parent) {
+        TextView title = text("浓度", 12, MUTED, false);
+        title.setPadding(0, dp(14), 0, dp(4));
+        parent.addView(title);
+
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        String[] names = {"淡（默认）", "适中", "浓"};
+        TextView[] group = new TextView[3];
+        for (int i = 0; i < 3; i++) {
+            final int idx = i;
+            TextView p = pill(names[i], false);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            if (i > 0) lp.leftMargin = dp(8);
+            p.setLayoutParams(lp);
+            p.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+            p.setOnClickListener(v -> setDensity(idx));
+            group[i] = p;
+            row.addView(p);
+        }
+        parent.addView(row);
+        densityGroups.add(group);
+        refreshDensity();
+    }
+
+    private void setDensity(int idx) {
+        density = Math.max(0, Math.min(2, idx));
+        prefs.edit().putInt("density", density).apply();
+        refreshDensity();
+    }
+
+    /** 打印页内的走纸选项（文字/图片页共用同一组值） */
+    private void addFeedControl(LinearLayout parent) {
+        TextView label = text(feedText(feedLines), 12, MUTED, false);
+        label.setPadding(0, dp(14), 0, dp(4));
+        parent.addView(label);
+
+        SeekBar bar = seekBar(0, 10, feedLines);
+        bar.setOnSeekBarChangeListener(new SimpleSeek() {
+            @Override
+            public void onProgressChanged(SeekBar sb, int progress, boolean fromUser) {
+                if (!fromUser) return;
+                setFeed(progress);
+            }
+        });
+        parent.addView(bar);
+        feedLabels.add(label);
+        feedBars.add(bar);
+    }
+
+    private void setFeed(int v) {
+        feedLines = Math.max(0, Math.min(10, v));
+        prefs.edit().putInt("feed", feedLines).apply();
+        String s = feedText(feedLines);
+        for (TextView l : feedLabels) l.setText(s);
+        for (SeekBar b : feedBars) {
+            if (b.getProgress() != feedLines) b.setProgress(feedLines);
+        }
+    }
+
     private void refreshDensity() {
-        for (int i = 0; i < densityPills.length; i++) {
-            styleChoice(densityPills[i], i == density);
+        for (TextView[] group : densityGroups) {
+            for (int i = 0; i < group.length; i++) {
+                styleChoice(group[i], i == density);
+            }
         }
     }
 
