@@ -186,6 +186,7 @@ public class MainActivity extends Activity implements PrinterLink.Listener {
                 if (state == BluetoothAdapter.STATE_ON) {
                     refreshBonded();
                     maybeAutoConnect();
+                    if (!scanning) startScan();
                 }
             }
         }
