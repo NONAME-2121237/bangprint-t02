@@ -108,7 +108,7 @@ public class MainActivity extends Activity implements PrinterLink.Listener {
     private int activeTab = 0;
     private int density = 0;          // 0=淡 1=适中 2=浓
     private int adjust = 0;           // -100..100
-    private int feedLines = 8;        // 打完走纸行数
+    private int feedLines = 2;        // 打完走纸行数（实测 ESC d 1 行 ≈ 2.25mm）
     private int textSizeSp = 26;
     private int textAlign = TextRenderer.ALIGN_LEFT;
     private boolean printing;
@@ -227,7 +227,7 @@ public class MainActivity extends Activity implements PrinterLink.Listener {
         feedLabel = text(feedText(feedLines), 12, MUTED, false);
         feedLabel.setPadding(0, dp(14), 0, dp(4));
         settings.addView(feedLabel);
-        feedBar = seekBar(0, 20, feedLines);
+        feedBar = seekBar(0, 10, feedLines);
         feedBar.setOnSeekBarChangeListener(new SimpleSeek() {
             @Override
             public void onProgressChanged(SeekBar sb, int progress, boolean fromUser) {
@@ -557,7 +557,8 @@ public class MainActivity extends Activity implements PrinterLink.Listener {
     }
 
     private String feedText(int lines) {
-        return "打完走纸  " + lines + " 行（约 " + Math.round(lines * 3.75f) + " mm）";
+        return "打完走纸  " + lines + " 行（约 "
+                + String.format(Locale.US, "%.1f", lines * 2.25f) + " mm）";
     }
 
     // ------------------------------------------------------- 连接与权限
@@ -725,18 +726,19 @@ public class MainActivity extends Activity implements PrinterLink.Listener {
                 link.send(PrintJob.header(useDensity));
                 log("发送中（" + (stable ? "512" : "1024") + " 字节/包）…");
                 link.send(r.data);
-                log("数据发送完毕，等待打印机回报完成…");
-
-                // 按行数估算打印耗时（约 20ms/行），长图多等一会，避免提前走纸打断打印
-                long timeout = Math.max(20000L, r.rows * 20L);
-                boolean done = link.awaitPrintDone(timeout);
-                log(done ? "收到完成帧 1A 0F 0C" : "等待 " + (timeout / 1000) + "s 未收到完成帧，继续走纸");
-                Thread.sleep(done ? 200 : 400);
-
+                // 走纸必须和光栅在同一个打印任务里下发，T02 脱离任务单独发 ESC d 不执行
                 if (useFeed > 0) {
                     link.send(PrintJob.feed(useFeed));
-                    log("走纸 " + useFeed + " 行（约 " + Math.round(useFeed * 3.75f) + " mm）");
+                    log("走纸 " + useFeed + " 行（约 "
+                            + String.format(Locale.US, "%.1f", useFeed * 2.25f) + " mm）已随任务下发");
                 }
+                log("数据发送完毕，等待打印机回报完成…");
+
+                // 按行数估算打印耗时（约 20ms/行），长图多等一会
+                long timeout = Math.max(20000L, r.rows * 20L);
+                boolean done = link.awaitPrintDone(timeout);
+                log(done ? "收到完成帧 1A 0F 0C" : "等待 " + (timeout / 1000) + "s 未收到完成帧");
+
                 Thread.sleep(150);
                 link.send(PrintJob.statusQuery());
 
@@ -766,8 +768,11 @@ public class MainActivity extends Activity implements PrinterLink.Listener {
         setPrintButtonsEnabled(false);
         io.execute(() -> {
             try {
+                // 单独发 ESC d 不会被 T02 执行，必须先下发打印任务头
+                link.send(PrintJob.header(0));
                 link.send(PrintJob.feed(lines));
-                log("手动走纸 " + lines + " 行");
+                log("手动走纸 " + lines + " 行（约 "
+                        + String.format(Locale.US, "%.1f", lines * 2.25f) + " mm）");
                 Thread.sleep(200);
                 link.send(PrintJob.statusQuery());
             } catch (Exception e) {
