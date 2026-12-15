@@ -1146,10 +1146,10 @@ public class MainActivity extends Activity implements PrinterLink.Listener {
 
         LinearLayout about = card("关于");
         addInfoRow(about, "应用", "BangPrint T02");
-        addInfoRow(about, "版本", "1.5.0");
+        addInfoRow(about, "版本", "1.7.0");
         addInfoRow(about, "机型", "Phomemo T02 · 384 点 / 203dpi");
         addInfoRow(about, "协议", "蓝牙 SPP · ESC/POS GS v 0");
-        addInfoRow(about, "走纸", "任务内 ESC d，1 行约 2.25mm");
+        addInfoRow(about, "走纸", "空白光栅精确走纸（ESC d 在 T02 上被忽略）");
         s.content.addView(about);
 
         return s;
@@ -1224,16 +1224,19 @@ public class MainActivity extends Activity implements PrinterLink.Listener {
                 link.expectPrintDone();
                 link.send(PrintJob.header(useDensity));
                 link.send(r.data);
-                if (useFeed > 0) {
-                    link.send(PrintJob.feed(useFeed));
-                    log("走纸 " + useFeed + " 行（约 "
-                            + String.format(Locale.US, "%.1f", useFeed * 2.25f) + "mm）");
-                }
                 log("数据已发送，等待打印完成…");
                 long timeout = Math.max(20000L, r.rows * 20L);
                 boolean done = link.awaitPrintDone(timeout);
                 log(done ? "打印完成 1A 0F 0C" : "未收到完成帧（" + (timeout / 1000) + "s）");
-                Thread.sleep(150);
+
+                // 关键：T02 在光栅任务后不执行 ESC d / ESC J，走纸改用空白光栅任务
+                Thread.sleep(done ? 300 : 800);
+                if (useFeed > 0) {
+                    link.send(PrintJob.feedJob(useFeed));
+                    log("打印机空闲，空白光栅走纸 " + useFeed + " 行（约 "
+                            + String.format(Locale.US, "%.1f", useFeed * 2.25f) + "mm）");
+                    Thread.sleep(200);
+                }
                 link.send(PrintJob.statusQuery());
                 ui.post(() -> {
                     printing = false;
@@ -1256,8 +1259,7 @@ public class MainActivity extends Activity implements PrinterLink.Listener {
         final int lines = feedLines;
         io.execute(() -> {
             try {
-                link.send(PrintJob.header(0));
-                link.send(PrintJob.feed(lines));
+                link.send(PrintJob.feedJob(lines));
                 log("手动走纸 " + lines + " 行（约 "
                         + String.format(Locale.US, "%.1f", lines * 2.25f) + "mm）");
                 Thread.sleep(200);

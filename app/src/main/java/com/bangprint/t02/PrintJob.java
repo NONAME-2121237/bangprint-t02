@@ -43,10 +43,42 @@ public final class PrintJob {
         return out.toByteArray();
     }
 
-    /** ESC d n：走纸 n 行（T02 上 1 行约 3.75mm） */
+    /** ESC d n：走纸 n 行（T02 在光栅任务后实测会忽略，保留仅作对照） */
     public static byte[] feed(int lines) {
         int n = Math.max(0, Math.min(255, lines));
         return new byte[]{0x1B, 0x64, (byte) n};
+    }
+
+    /** 384 点宽空白光栅：打印这些白行会真实走纸，行数 = 点数（203dpi，8 点/mm） */
+    public static byte[] blankRaster(int rows) {
+        int r = Math.max(1, Math.min(2000, rows));
+        int rowBytes = 48;
+        byte[] out = new byte[8 + rowBytes * r];
+        out[0] = 0x1D;
+        out[1] = 0x76;
+        out[2] = 0x30;
+        out[3] = 0x00;
+        out[4] = (byte) rowBytes;
+        out[5] = 0x00;
+        out[6] = (byte) (r & 0xFF);
+        out[7] = (byte) ((r >> 8) & 0xFF);
+        return out;
+    }
+
+    /**
+     * 走纸任务：任务头 + 空白光栅。
+     * T02 固件在打印光栅后不执行 ESC d / ESC J，只有空白光栅能可靠推进纸张。
+     * 1 个 ESC d 行 ≈ 2.25mm ≈ 18 个光栅点行。
+     */
+    public static byte[] feedJob(int lines) {
+        int rows = Math.max(0, lines) * 18;
+        if (rows == 0) return new byte[0];
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] h = header(0);
+        out.write(h, 0, h.length);
+        byte[] raster = blankRaster(rows);
+        out.write(raster, 0, raster.length);
+        return out.toByteArray();
     }
 
     /** ESC @ 复位 */
