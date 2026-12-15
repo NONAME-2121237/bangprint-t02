@@ -1146,7 +1146,7 @@ public class MainActivity extends Activity implements PrinterLink.Listener {
 
         LinearLayout about = card("关于");
         addInfoRow(about, "应用", "BangPrint T02");
-        addInfoRow(about, "版本", "1.7.0");
+        addInfoRow(about, "版本", "1.7.1");
         addInfoRow(about, "机型", "Phomemo T02 · 384 点 / 203dpi");
         addInfoRow(about, "协议", "蓝牙 SPP · ESC/POS GS v 0");
         addInfoRow(about, "走纸", "空白光栅精确走纸（ESC d 在 T02 上被忽略）");
@@ -1206,7 +1206,7 @@ public class MainActivity extends Activity implements PrinterLink.Listener {
         final int useThreshold = textMode ? 129 : threshold;
         // 文字一律用浓浓度，图片按图片页的浓度选择
         final int useDensity = textMode ? 2 : density;
-        final int useFeed = feedLines * 2; // 打印完成自动走：基础长度 + 一次手动走纸长度
+        final int useFeed = feedLines; // 打印完成自动走纸，默认 4 行 ≈ 9mm
         final int useDither = textMode ? Raster.DITHER_NONE : ditherMode;
         final boolean useStable = stable;
 
@@ -1821,8 +1821,7 @@ public class MainActivity extends Activity implements PrinterLink.Listener {
 
     private String feedText(int lines) {
         return "走纸长度  " + lines + " 行（约 "
-                + String.format(Locale.US, "%.1f", lines * 2.25f)
-                + " mm）· 打印完成自动走双倍";
+                + String.format(Locale.US, "%.1f", lines * 2.25f) + " mm）";
     }
 
     // ------------------------------------------------------------- 日志
