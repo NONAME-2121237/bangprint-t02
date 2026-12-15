@@ -141,6 +141,8 @@ public class MainActivity extends Activity implements PrinterLink.Listener {
     private CheckBox autoBox;
     private CheckBox devBox;
     private TextView feedBtn;
+    private TextView manualFeedLabel;
+    private SeekBar manualFeedBar;
 
     // 打印参数（文字/图片页各自有控件，共用同一组值）
     private final List<TextView[]> densityGroups = new ArrayList<>();
@@ -155,7 +157,8 @@ public class MainActivity extends Activity implements PrinterLink.Listener {
     private int contrast = 100;       // 50..250
     private int threshold = 129;      // 0..255
     private float lineSpacing = 1.12f;
-    private int feedLines = 2;        // ESC d 1 行 ≈ 2.25mm
+    private int feedLines = 4;        // 打印完成后走纸，ESC d 1 行 ≈ 2.25mm
+    private int manualFeedLines = 8;  // 手动走纸按钮的走纸行数
     private int textSizeSp = 26;
     private int textAlign = TextRenderer.ALIGN_LEFT;
     private boolean stable = true;
@@ -211,7 +214,19 @@ public class MainActivity extends Activity implements PrinterLink.Listener {
 
         prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         density = prefs.getInt("density", 0);
-        feedLines = prefs.getInt("feed", 2);
+        feedLines = prefs.getInt("feed", 4);
+        manualFeedLines = prefs.getInt("manual_feed", 8);
+        int settingsVersion = prefs.getInt("settings_version", 0);
+        if (settingsVersion < 4) {
+            // v1.4.0 起：打印完成默认走纸加长，手动走纸单独一组长度
+            feedLines = 4;
+            manualFeedLines = 8;
+            prefs.edit()
+                    .putInt("feed", feedLines)
+                    .putInt("manual_feed", manualFeedLines)
+                    .putInt("settings_version", 4)
+                    .apply();
+        }
         stable = prefs.getBoolean("stable", true);
         dither = prefs.getBoolean("dither", true);
         devMode = prefs.getBoolean("dev", false);
@@ -902,8 +917,21 @@ public class MainActivity extends Activity implements PrinterLink.Listener {
         c.addView(textInfo);
 
         printTextBtn = pill("打印文字", true);
+        printTextBtn.setLayoutParams(new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         printTextBtn.setOnClickListener(v -> doPrint(true));
-        c.addView(printTextBtn);
+        LinearLayout textPrintRow = new LinearLayout(this);
+        textPrintRow.setOrientation(LinearLayout.HORIZONTAL);
+        textPrintRow.setPadding(0, dp(10), 0, 0);
+        TextView textFeedBtn = pill("走纸", false);
+        LinearLayout.LayoutParams tfp = new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        tfp.leftMargin = dp(8);
+        textFeedBtn.setLayoutParams(tfp);
+        textFeedBtn.setOnClickListener(v -> feedOnly());
+        textPrintRow.addView(printTextBtn);
+        textPrintRow.addView(textFeedBtn);
+        c.addView(textPrintRow);
         s.content.addView(c);
         return s;
     }
@@ -1032,8 +1060,21 @@ public class MainActivity extends Activity implements PrinterLink.Listener {
         c.addView(imageInfo);
 
         printImageBtn = pill("打印图片", true);
+        printImageBtn.setLayoutParams(new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         printImageBtn.setOnClickListener(v -> doPrint(false));
-        c.addView(printImageBtn);
+        LinearLayout imagePrintRow = new LinearLayout(this);
+        imagePrintRow.setOrientation(LinearLayout.HORIZONTAL);
+        imagePrintRow.setPadding(0, dp(10), 0, 0);
+        TextView imageFeedBtn = pill("走纸", false);
+        LinearLayout.LayoutParams ifp = new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        ifp.leftMargin = dp(8);
+        imageFeedBtn.setLayoutParams(ifp);
+        imageFeedBtn.setOnClickListener(v -> feedOnly());
+        imagePrintRow.addView(printImageBtn);
+        imagePrintRow.addView(imageFeedBtn);
+        c.addView(imagePrintRow);
         s.content.addView(c);
         return s;
     }
@@ -1097,6 +1138,21 @@ public class MainActivity extends Activity implements PrinterLink.Listener {
         });
         toolCard.addView(testPrint);
 
+        manualFeedLabel = text(manualFeedText(manualFeedLines), 12, MUTED, false);
+        manualFeedLabel.setPadding(0, dp(14), 0, dp(4));
+        toolCard.addView(manualFeedLabel);
+        manualFeedBar = seekBar(0, 20, manualFeedLines);
+        manualFeedBar.setOnSeekBarChangeListener(new SimpleSeek() {
+            @Override
+            public void onProgressChanged(SeekBar sb, int progress, boolean fromUser) {
+                if (!fromUser) return;
+                manualFeedLines = progress;
+                manualFeedLabel.setText(manualFeedText(manualFeedLines));
+                prefs.edit().putInt("manual_feed", manualFeedLines).apply();
+            }
+        });
+        toolCard.addView(manualFeedBar);
+
         feedBtn = pill("手动走纸", false);
         LinearLayout.LayoutParams flp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -1108,7 +1164,7 @@ public class MainActivity extends Activity implements PrinterLink.Listener {
 
         LinearLayout about = card("关于");
         addInfoRow(about, "应用", "BangPrint T02");
-        addInfoRow(about, "版本", "1.3.0");
+        addInfoRow(about, "版本", "1.4.0");
         addInfoRow(about, "机型", "Phomemo T02 · 384 点 / 203dpi");
         addInfoRow(about, "协议", "蓝牙 SPP · ESC/POS GS v 0");
         addInfoRow(about, "走纸", "任务内 ESC d，1 行约 2.25mm");
@@ -1215,7 +1271,7 @@ public class MainActivity extends Activity implements PrinterLink.Listener {
     private void feedOnly() {
         if (printing) return;
         if (!checkConnected()) return;
-        final int lines = feedLines;
+        final int lines = manualFeedLines;
         io.execute(() -> {
             try {
                 link.send(PrintJob.header(0));
@@ -1762,6 +1818,11 @@ public class MainActivity extends Activity implements PrinterLink.Listener {
 
     private String feedText(int lines) {
         return "打完走纸  " + lines + " 行（约 "
+                + String.format(Locale.US, "%.1f", lines * 2.25f) + " mm）";
+    }
+
+    private String manualFeedText(int lines) {
+        return "手动走纸长度  " + lines + " 行（约 "
                 + String.format(Locale.US, "%.1f", lines * 2.25f) + " mm）";
     }
 
