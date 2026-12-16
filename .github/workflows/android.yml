@@ -28,7 +28,7 @@ jobs:
         run: |
           SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           if [ -x "$SDKMANAGER" ]; then
-            yes | "$SDKMANAGER" --install "platforms;android-37" "build-tools;36.0.0"
+            yes | "$SDKMANAGER" --install "platforms;android-37.0" "build-tools;36.0.0" || true
           fi
 
       - name: Decode release keystore
