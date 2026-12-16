@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 打印机图标：打印头出纸简化图形 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <group
+        android:scaleX="0.5"
+        android:scaleY="0.5"
+        android:translateX="27"
+        android:translateY="27">
+        <path
+            android:fillColor="#FFFFFF"
+            android:pathData="M24,14 L84,14 L84,26 L24,26 Z M18,30 L90,30 L90,62 C90,66.4 86.4,70 82,70 L26,70 C21.6,70 18,66.4 18,62 Z M40,38 L40,48 L68,48 L68,38 Z M40,52 L40,62 L58,62 L58,52 Z" />
+        <path
+            android:fillColor="#FFFFFF"
+            android:pathData="M22,74 L86,74 L86,80 L22,80 Z" />
+    </group>
+</vector>

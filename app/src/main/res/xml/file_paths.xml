@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- FileProvider 路径（图片编辑 ACTION_EDIT 的输入/输出 URI） -->
+<paths>
+    <cache-path name="shared" path="shared/" />
+</paths>
