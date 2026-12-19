@@ -2,6 +2,7 @@ package com.bangprint.t02.ui
 
 import android.graphics.Bitmap
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.LocalOverscrollFactory
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
@@ -15,6 +16,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.Modifier
@@ -58,9 +60,12 @@ fun SlicePreview(
                 .border(1.dp, MaterialTheme.colorScheme.outlineVariant)
                 .clipToBounds()
         ) {
-            LazyColumn(modifier = Modifier.fillMaxSize()) {
-                itemsIndexed(result.slices) { index, _ ->
-                    SlicePage(result = result, index = index)
+            // 关闭拉伸/回弹效果，滑动预览时不做弹性动画
+            CompositionLocalProvider(LocalOverscrollFactory provides null) {
+                LazyColumn(modifier = Modifier.fillMaxSize()) {
+                    itemsIndexed(result.slices) { index, _ ->
+                        SlicePage(result = result, index = index)
+                    }
                 }
             }
         }

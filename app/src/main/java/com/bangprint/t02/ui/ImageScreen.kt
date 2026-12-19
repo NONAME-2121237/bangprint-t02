@@ -307,7 +307,8 @@ fun ImageScreen(vm: PrintViewModel, modifier: Modifier = Modifier) {
                             modifier = Modifier.fillMaxWidth()
                         )
                         previewResult?.let { result ->
-                            SlicePreview(result)
+                            // 图片预览框高度为默认 340dp 的 1.75 倍
+                            SlicePreview(result, previewHeight = 340.dp * 1.75f)
                             Text(
                                 "打印位图 384×${result.totalRows} 点 · 分 ${result.pageCount} 片" +
                                     "（每片 ≤${T02Raster.SLICE_ROWS} 行，384×${T02Raster.SLICE_ROWS} 点内）",
