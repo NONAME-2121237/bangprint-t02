@@ -107,13 +107,29 @@ fun ConnectScreen(vm: PrintViewModel, modifier: Modifier = Modifier) {
                     if (state.printing) {
                         Spacer(Modifier.height(10.dp))
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            CircularProgressIndicator(
-                                progress = { state.printProgress },
-                                modifier = Modifier.size(22.dp),
-                                strokeWidth = 3.dp
-                            )
-                            Spacer(Modifier.width(10.dp))
-                            Text("打印中 ${(state.printProgress * 100).toInt()}%", style = MaterialTheme.typography.bodySmall)
+                            if (state.printWaiting) {
+                                // 数据已发完，实机正在物理打印：用不确定进度表示仍在工作
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(22.dp),
+                                    strokeWidth = 3.dp
+                                )
+                                Spacer(Modifier.width(10.dp))
+                                Text(
+                                    state.printStage.ifEmpty { "打印机打印中…" },
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            } else {
+                                CircularProgressIndicator(
+                                    progress = { state.printProgress },
+                                    modifier = Modifier.size(22.dp),
+                                    strokeWidth = 3.dp
+                                )
+                                Spacer(Modifier.width(10.dp))
+                                Text(
+                                    "发送数据 ${(state.printProgress * 100).toInt()}%",
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            }
                         }
                     }
                     state.lastError?.let {

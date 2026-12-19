@@ -22,11 +22,17 @@ object T02Protocol {
     /** 每行字节数（384 / 8） */
     const val ROW_BYTES = PRINT_WIDTH / 8
 
-    /** 单个任务最大行数，防止超长图灌爆打印机缓冲区 */
-    const val MAX_ROWS = 4000
+    /** 单次光栅帧最大行数：长内容按 384×128 点分片发送，避免灌爆打印机缓冲区 */
+    const val SLICE_ROWS = 128
 
-    /** 打印完成后的自动走纸长度：72 行空白光栅 ≈ 9mm（1 行 ≈ 0.125mm） */
-    const val FEED_ROWS = 72
+    /** 单次打印允许的最大总行数（约 2m），防止极端长图耗尽内存 */
+    const val MAX_TOTAL_ROWS = 16000
+
+    /** 打印完成后的自动走纸长度：144 行空白光栅 ≈ 18mm（1 行 ≈ 0.125mm） */
+    const val FEED_ROWS = 144
+
+    /** 手动走纸按钮长度：36 行 ≈ 4.5mm（自动走纸的 1/4） */
+    const val MANUAL_FEED_ROWS = 36
 
     /** 稳定发送：512 字节/包、包间 8ms（长图防丢数据） */
     const val CHUNK_STABLE = 512
@@ -95,7 +101,7 @@ object T02Protocol {
         return rasterFrame(r, ByteArray(ROW_BYTES * r))
     }
 
-    /** 走纸任务：任务头 + 空白光栅（默认 72 行 ≈ 9mm） */
+    /** 走纸任务：任务头 + 空白光栅（默认打印完成自动走纸 144 行 ≈ 18mm） */
     fun feedTask(rows: Int = FEED_ROWS): ByteArray {
         val r = rows.coerceAtLeast(0)
         if (r == 0) return ByteArray(0)
@@ -105,8 +111,12 @@ object T02Protocol {
     /** 综合状态查询（纸张 / 电量 / 上盖等异步帧） */
     fun statusQuery(): ByteArray = byteArrayOf(0x1F, 0x11, 0x12, 0x1F, 0x11, 0x11)
 
-    /** 连接后逐条查询：SN / 固件 / 电量 / 纸张 / 状态 */
-    fun infoQueries(): List<ByteArray> = listOf(0x38, 0x07, 0x46, 0x06, 0x12, 0x11)
+    /**
+     * 连接后逐条查询：芯片 / 固件 / 电量 / 纸张 / 状态。
+     * 电量查询是 1F 11 08（官方 N0() → v0()），回应 1A 04 <百分比>；
+     * 1F 11 46 只有部分机型（Am.l）支持，T02 不回应。
+     */
+    fun infoQueries(): List<ByteArray> = listOf(0x38, 0x07, 0x08, 0x06, 0x12, 0x11)
         .map { byteArrayOf(0x1F, 0x11, it.toByte()) }
 
     fun densityLabel(density: Int): String = when (density) {

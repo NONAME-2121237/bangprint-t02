@@ -129,7 +129,7 @@ class FakeT02Printer(
                         0x37 -> densityValue = param
                         0x38 -> write(output, byteArrayOf(0x1A, 0x08) + "T02FAKE00000001".toByteArray(Charsets.US_ASCII))
                         0x07 -> write(output, byteArrayOf(0x1A, 0x07, 0x01, 0x09, 0x00))
-                        0x46 -> write(output, byteArrayOf(0x1A, 0x04, 0x64))
+                        0x08, 0x46 -> write(output, byteArrayOf(0x1A, 0x04, 0x64))
                         0x06 -> write(output, byteArrayOf(0x1A, 0x06, 0x00))
                         0x12, 0x11 -> write(output, byteArrayOf(0x1A, 0x05, 0x98.toByte()))
                     }

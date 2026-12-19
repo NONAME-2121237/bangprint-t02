@@ -67,14 +67,30 @@ import kotlinx.coroutines.withContext
 /** 图片编辑 FileProvider authority(与 AndroidManifest 一致) */
 private const val EDIT_AUTHORITY = "com.bangprint.t02.fileprovider"
 
-/** 按最长边 2400 采样解码:避免超大照片（数千万像素）在二值化前先把内存打满 */
+/**
+ * 按打印需要解码图片：
+ * - 缩放只限制宽度（最大 1536），不再按最长边采样 —— 长截图/长图不会被压成 120px 宽；
+ * - 总像素超过约 1200 万时才继续降采样，且保证采样后宽度不低于 384（或原图更窄时保持原宽）；
+ * - 这样 480×7200 这类 1:15 长图会按原分辨率 480×7200 载入，打印时再等比缩放到 384 宽。
+ */
 private fun decodeSampled(ctx: Context, uri: Uri): Bitmap? {
     return try {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         ctx.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+
+        val minWidth = minOf(bounds.outWidth, T02Protocol.PRINT_WIDTH)
         var sample = 1
-        val maxSide = maxOf(bounds.outWidth, bounds.outHeight)
-        while (maxSide / sample > 2400) sample *= 2
+        while (true) {
+            val w = bounds.outWidth / sample
+            val h = bounds.outHeight / sample
+            val tooWide = w > 1536
+            val tooManyPixels = w.toLong() * h > 12_000_000L
+            val canHalve = bounds.outWidth / (sample * 2) >= minWidth
+            if ((!tooWide && !tooManyPixels) || !canHalve) break
+            sample *= 2
+        }
+
         val opts = BitmapFactory.Options().apply {
             inSampleSize = sample
             inPreferredConfig = Bitmap.Config.ARGB_8888
@@ -157,13 +173,13 @@ fun ImageScreen(vm: PrintViewModel, modifier: Modifier = Modifier) {
         threshold = threshold.toInt()
     )
 
-    // 预览(缩放 384 宽 + 与打印一致的二值化管线)
-    var previewBmp by remember { mutableStateOf<Bitmap?>(null) }
+    // 预览(缩放 384 宽 + 与打印一致的分片二值化管线；按片渲染，避免长图巨型位图)
+    var previewResult by remember { mutableStateOf<T02Raster.Result?>(null) }
     LaunchedEffect(bitmap, dither, brightness, contrast, threshold) {
         val src = bitmap ?: return@LaunchedEffect
         delay(120)
-        previewBmp = withContext(Dispatchers.Default) {
-            T02Raster.build(src, settings).preview
+        previewResult = withContext(Dispatchers.Default) {
+            T02Raster.buildSlices(src, settings, keepSourceForPreview = true)
         }
     }
 
@@ -272,22 +288,11 @@ fun ImageScreen(vm: PrintViewModel, modifier: Modifier = Modifier) {
                             valueText = { "${it.toInt()}" },
                             modifier = Modifier.fillMaxWidth()
                         )
-                        previewBmp?.let { p ->
-                            // 预览不限制高度:按位图真实比例完整渲染(可滚动查看)
-                            Canvas(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .aspectRatio(p.width.toFloat() / p.height.toFloat())
-                                    .background(Color.White)
-                                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant)
-                            ) {
-                                drawImage(
-                                    p.asImageBitmap(),
-                                    dstSize = IntSize(size.width.toInt(), size.height.toInt())
-                                )
-                            }
+                        previewResult?.let { result ->
+                            SlicePreview(result)
                             Text(
-                                "打印位图 ${p.width}×${p.height} 点（黑白预览）",
+                                "打印位图 384×${result.totalRows} 点 · 分 ${result.pageCount} 片" +
+                                    "（每片 ≤${T02Raster.SLICE_ROWS} 行，384×${T02Raster.SLICE_ROWS} 点内）",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )

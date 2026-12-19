@@ -118,7 +118,6 @@ fun TextScreen(vm: PrintViewModel, modifier: Modifier = Modifier) {
     var lineSpacing by rememberSaveable { mutableFloatStateOf(1.2f) }
     var flow by rememberSaveable { mutableIntStateOf(0) }       // 0横排 1竖排
     var orientation by rememberSaveable { mutableIntStateOf(0) } // 0横版 1竖版
-    var previewBlack by rememberSaveable { mutableStateOf(false) }
     var showPreview by rememberSaveable { mutableStateOf(true) }
 
     // ---- 字体列表(ViewModel 维护:系统族 + /system/fonts + /sdcard/Fonts + SAF 授权目录 + 私有目录)----
@@ -171,11 +170,23 @@ fun TextScreen(vm: PrintViewModel, modifier: Modifier = Modifier) {
         orientation = TextLayout.Orientation.entries[orientation]
     )
 
-    // 预览(后台渲染,白底黑字,富文本)
-    var previewBmp by remember { mutableStateOf<Bitmap?>(null) }
+    // 预览(后台渲染 → 384 宽补白 → 按 128 行分片；按片预览)
+    var previewResult by remember { mutableStateOf<T02Raster.Result?>(null) }
     LaunchedEffect(text, spans, fontOptionIdx, fontSize, bold, align, lineSpacing, flow, orientation, density) {
-        previewBmp = withContext(Dispatchers.Default) {
-            TextLayout.render(text, density, options, spans)
+        previewResult = withContext(Dispatchers.Default) {
+            TextLayout.render(text, density, options, spans)?.let { bmp ->
+                val result = T02Raster.buildSlicesPadded(
+                    bmp,
+                    T02Raster.Settings(
+                        dither = T02Raster.DitherMode.NONE,
+                        brightness = 0,
+                        contrast = 100,
+                        threshold = 129
+                    )
+                )
+                bmp.recycle()
+                result
+            }
         }
     }
 
@@ -307,35 +318,17 @@ fun TextScreen(vm: PrintViewModel, modifier: Modifier = Modifier) {
                 }
             }
 
-            // ---- 打印预览(真实比例,不限制高度)----
+            // ---- 打印预览(384 宽、128 行一片，可翻页)----
             if (showPreview) {
-                previewBmp?.let { bmp ->
+                previewResult?.let { result ->
                     Card {
                         Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(
-                                "打印预览 ${bmp.width}×${bmp.height} 点 (203dpi, 宽${"%.0f".format(bmp.width / 203f * 25.4f)}mm)",
+                                "打印预览 384×${result.totalRows} 点 · 分 ${result.pageCount} 片 " +
+                                    "(203dpi, 宽${"%.0f".format(384 / 203f * 25.4f)}mm)",
                                 style = MaterialTheme.typography.bodySmall
                             )
-                            val drawBmp = if (previewBlack) {
-                                remember(bmp) { to1bppPreview(bmp) }
-                            } else bmp
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text("抖动仿色预览", style = MaterialTheme.typography.bodySmall)
-                                Spacer(Modifier.width(8.dp))
-                                Switch(checked = previewBlack, onCheckedChange = { previewBlack = it })
-                            }
-                            Canvas(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .aspectRatio(drawBmp.width.toFloat() / drawBmp.height.toFloat())
-                                    .background(Color.White)
-                                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant)
-                            ) {
-                                drawImage(
-                                    drawBmp.asImageBitmap(),
-                                    dstSize = IntSize(size.width.toInt(), size.height.toInt())
-                                )
-                            }
+                            SlicePreview(result)
                         }
                     }
                 }
@@ -368,32 +361,4 @@ fun TextScreen(vm: PrintViewModel, modifier: Modifier = Modifier) {
             }
         }
     }
-}
-
-/** 1bpp 抖动效果预览:按 T02 打印管线处理并放大显示 */
-private fun to1bppPreview(bmp: Bitmap): Bitmap {
-    val w = bmp.width
-    val h = bmp.height
-    val w8 = ((w + 7) / 8) * 8
-    val argb = TextLayout.bitmapToArgb(bmp)
-    val padded = IntArray(w8 * h) { 0xFFFFFFFF.toInt() }
-    for (y in 0 until h) System.arraycopy(argb, y * w, padded, y * w8, w)
-    val bits = T02Raster.binarize(
-        padded, w8, h,
-        T02Raster.Settings(dither = T02Raster.DitherMode.NONE, brightness = 0, contrast = 100, threshold = 129)
-    )
-    val out = Bitmap.createBitmap(w8, h, Bitmap.Config.ARGB_8888)
-    val px = IntArray(w8 * h)
-    val row = w8 / 8
-    for (i in bits.indices) {
-        val b = bits[i].toInt() and 0xFF
-        val y = i / row
-        val x0 = (i % row) * 8
-        for (bit in 0 until 8) {
-            px[y * w8 + x0 + bit] =
-                if ((b and (0x80 shr bit)) != 0) 0xFF000000.toInt() else 0xFFFFFFFF.toInt()
-        }
-    }
-    out.setPixels(px, 0, w8, 0, 0, w8, h)
-    return out
 }

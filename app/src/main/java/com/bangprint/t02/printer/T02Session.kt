@@ -36,6 +36,10 @@ class T02Session(
     @Volatile
     private var doneLatch = CountDownLatch(0)
 
+    /** 本次打印已收到的完成帧数量（长图分片时可能每片一帧，也可能整单只发一帧） */
+    @Volatile
+    private var printDoneCount = 0
+
     private val reader = Thread({ readLoop() }, "t02-reader").apply { isDaemon = true }
 
     fun start() {
@@ -52,14 +56,61 @@ class T02Session(
 
     /** 开始一次打印前调用：重置「打印完成」等待 */
     fun expectPrintDone() {
+        printDoneCount = 0
         doneLatch = CountDownLatch(1)
     }
+
+    /** 本次打印已收到的完成帧数量（实机整单通常只有 1 帧，仅用于诊断） */
+    val printDoneFrames: Int get() = printDoneCount
 
     fun awaitPrintDone(timeoutMs: Long): Boolean = try {
         doneLatch.await(timeoutMs, TimeUnit.MILLISECONDS)
     } catch (e: InterruptedException) {
         Thread.currentThread().interrupt()
         false
+    }
+
+    /**
+     * 等待整单打印结束。
+     *
+     * 实机 FW 3.2.10 实测：一个打印任务拆成任意多片 GS v 0，固件都只在整单打印
+     * 结束时回报一帧 1A 0F 0C，不会逐片回报（128 行 / 384 行 / 3×128 行三组测试
+     * 均只有 1 帧）。因此不能按「片数」等帧，否则会一直等到超时才继续走纸。
+     *
+     * 处理方式：收到第一帧后，只要 [settleMs] 内没有新帧即视为整单结束；
+     * 逐片回报的固件（以及仿真打印机）同样会在最后一帧后静默，行为一致。
+     *
+     * @param onTick 等待期间约每 250ms 回调一次已等待毫秒数，用于界面显示
+     */
+    fun awaitPrintDoneSettled(
+        timeoutMs: Long,
+        settleMs: Long = 2_500L,
+        onTick: (Long) -> Unit = {}
+    ): Boolean {
+        val start = System.currentTimeMillis()
+        val deadline = start + timeoutMs
+
+        // 先等第一帧（实机在整单打印结束时才回）
+        while (printDoneCount == 0 && System.currentTimeMillis() < deadline) {
+            Thread.sleep(100)
+            onTick(System.currentTimeMillis() - start)
+        }
+        if (printDoneCount == 0) return false
+
+        // 再等静默：逐片回报的固件会在最后一帧后停止上报
+        var lastCount = printDoneCount
+        var idleSince = System.currentTimeMillis()
+        while (System.currentTimeMillis() < deadline) {
+            Thread.sleep(150)
+            onTick(System.currentTimeMillis() - start)
+            if (printDoneCount != lastCount) {
+                lastCount = printDoneCount
+                idleSince = System.currentTimeMillis()
+            } else if (System.currentTimeMillis() - idleSince >= settleMs) {
+                return true
+            }
+        }
+        return true
     }
 
     /** 分片发送；阻塞直到全部写完（调用方应放在工作线程） */
@@ -120,6 +171,7 @@ class T02Session(
             for (b in got) {
                 val v = b.toInt() and 0xFF
                 if (prev2 == 0x1A && prev1 == 0x0F && v == 0x0C) {
+                    printDoneCount++
                     doneLatch.countDown()
                     onPrintDone()
                 }

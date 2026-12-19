@@ -24,7 +24,7 @@ object T02Raster {
 
     const val WIDTH = T02Protocol.PRINT_WIDTH
     const val ROW_BYTES = T02Protocol.ROW_BYTES
-    const val MAX_ROWS = T02Protocol.MAX_ROWS
+    const val SLICE_ROWS = T02Protocol.SLICE_ROWS
 
     enum class DitherMode { APP_JJN, FLOYD_STEINBERG, BAYER, NONE }
 
@@ -35,14 +35,58 @@ object T02Raster {
         val threshold: Int = 129   // 0..255（阈值 / FS / Bayer 生效）
     )
 
+    /** 一片可直接下发打印机的 1bpp 光栅（384×rows，rows ≤ [SLICE_ROWS]） */
+    data class Slice(val rows: Int, val packed: ByteArray, val startRow: Int = 0)
+
     data class Result(
-        /** 完整 GS v 0 光栅帧（含 8 字节头） */
-        val data: ByteArray,
-        /** 二值化后的黑白预览图 */
-        val preview: Bitmap,
-        val rows: Int
+        val slices: List<Slice>,
+        val totalRows: Int,
+        val truncated: Boolean = false,
+        /** 文字等已按 384 宽渲染的预览底图（灰度） */
+        val preview: Bitmap? = null,
+        /** 图片原始位图引用（仅在预览构建时保留），按片裁剪可得到清晰预览 */
+        val previewSource: Bitmap? = null,
+        /** 原始图对应的总行数（截断前），用于把打印行映射回原图 */
+        val previewSourceTotalRows: Int = totalRows,
+        /** 预览片的目标宽度（默认 2× 打印宽度，避免拉伸到屏幕后发虚） */
+        val previewWidth: Int = 768
     ) {
-        fun heightMm(): Int = (rows * 0.125f).roundToInt()
+        val pageCount: Int get() = slices.size
+        fun heightMm(): Int = (totalRows * 0.125f).roundToInt()
+
+        /**
+         * 取第 [page] 片的预览：
+         * 1. 有原始图时按行映射裁剪原始图并缩放到 [previewWidth]，保留原图细节；
+         * 2. 否则从 384 宽预览底图裁剪并放大；
+         * 3. 都没有时退回 1bpp 点阵放大。
+         */
+        fun previewAt(page: Int): Bitmap? {
+            val slice = slices.getOrNull(page) ?: return null
+            val targetW = previewWidth.coerceIn(WIDTH, 1536)
+
+            previewSource?.let { src ->
+                val baseRows = previewSourceTotalRows.coerceAtLeast(1)
+                val startY = (slice.startRow.toLong() * src.height / baseRows)
+                    .toInt().coerceIn(0, (src.height - 1).coerceAtLeast(0))
+                val srcRows = (slice.rows.toLong() * src.height / baseRows)
+                    .toInt().coerceIn(1, (src.height - startY).coerceAtLeast(1))
+                val crop = Bitmap.createBitmap(src, 0, startY, src.width, srcRows)
+                val outH = maxOf(1, (crop.height.toLong() * targetW / crop.width).toInt())
+                val scaled = Bitmap.createScaledBitmap(crop, targetW, outH, true)
+                if (scaled !== crop) crop.recycle()
+                return scaled
+            }
+
+            preview?.let { base ->
+                val crop = Bitmap.createBitmap(base, 0, slice.startRow, WIDTH, slice.rows)
+                val outH = maxOf(1, (crop.height.toLong() * targetW / crop.width).toInt())
+                val scaled = Bitmap.createScaledBitmap(crop, targetW, outH, true)
+                if (scaled !== crop) crop.recycle()
+                return scaled
+            }
+
+            return slicePreview(slice.packed, slice.rows)
+        }
     }
 
     private val JJN = arrayOf(
@@ -53,27 +97,93 @@ object T02Raster {
         intArrayOf(2, 1, 3), intArrayOf(2, 2, 1)
     )
 
-    /** 源图 → 缩放 384 宽 → 二值化 → 光栅帧 + 预览 */
-    fun build(src: Bitmap, s: Settings): Result {
-        var bmp = flatten(src)
-        if (bmp.width != WIDTH) {
-            val nh = maxOf(1, (bmp.height.toLong() * WIDTH / bmp.width).toInt())
-            val scaled = Bitmap.createScaledBitmap(bmp, WIDTH, nh, true)
-            if (scaled !== bmp) bmp.recycle()
-            bmp = scaled
-        }
-        if (bmp.height > MAX_ROWS) {
-            val cropped = Bitmap.createBitmap(bmp, 0, 0, WIDTH, MAX_ROWS)
-            bmp.recycle()
-            bmp = cropped
-        }
-        val h = bmp.height
-        val px = IntArray(WIDTH * h)
-        bmp.getPixels(px, 0, WIDTH, 0, 0, WIDTH, h)
-        bmp.recycle()
+    /**
+     * 源图 → 等比缩放到 384 宽 → 二值化 → 按 [SLICE_ROWS] 分片。
+     *
+     * 极端长图（如 1:15）不会再整体截断到 4000 行，而是最多保留
+     * [T02Protocol.MAX_TOTAL_ROWS] 行后分片；预览按页生成，避免巨型位图。
+     */
+    fun buildSlices(
+        src: Bitmap,
+        s: Settings,
+        keepSourceForPreview: Boolean = false
+    ): Result {
+        val srcWidth = src.width.coerceAtLeast(1)
+        val targetRows = maxOf(
+            1,
+            (src.height.toLong() * WIDTH / srcWidth).toInt()
+        )
+        val rows = minOf(targetRows, T02Protocol.MAX_TOTAL_ROWS)
+        val truncated = targetRows > rows
 
-        val packed = binarize(px, WIDTH, h, s)
-        return Result(T02Protocol.rasterFrame(h, packed), preview(packed, h), h)
+        val bmp = Bitmap.createBitmap(WIDTH, rows, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        canvas.drawColor(Color.WHITE)
+        val srcRows = if (truncated) {
+            (src.height.toLong() * rows / targetRows).toInt().coerceAtLeast(1)
+        } else {
+            src.height
+        }
+        canvas.drawBitmap(
+            src,
+            android.graphics.Rect(0, 0, srcWidth, srcRows),
+            android.graphics.Rect(0, 0, WIDTH, rows),
+            Paint(Paint.FILTER_BITMAP_FLAG)
+        )
+
+        val px = IntArray(WIDTH * rows)
+        bmp.getPixels(px, 0, WIDTH, 0, 0, WIDTH, rows)
+        bmp.recycle()
+        val packed = binarize(px, WIDTH, rows, s)
+        return Result(
+            slices = slicePacked(packed, rows),
+            totalRows = rows,
+            truncated = truncated,
+            previewSource = if (keepSourceForPreview) src else null,
+            previewSourceTotalRows = targetRows,
+        )
+    }
+
+    /**
+     * 文本等已按打印宽度渲染好的位图：不再缩放，只补白到 384 宽后分片。
+     * 超过 [T02Protocol.MAX_TOTAL_ROWS] 的部分会被截断。
+     */
+    fun buildSlicesPadded(src: Bitmap, s: Settings): Result {
+        val rows = minOf(src.height.coerceAtLeast(1), T02Protocol.MAX_TOTAL_ROWS)
+        val truncated = src.height > rows
+        val width = src.width.coerceAtLeast(1)
+
+        // 生成 384 宽白底预览图（保留灰度，预览不发虚），同时用于二值化
+        val previewBmp = Bitmap.createBitmap(WIDTH, rows, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(previewBmp)
+        canvas.drawColor(Color.WHITE)
+        canvas.drawBitmap(
+            src,
+            android.graphics.Rect(0, 0, width, rows),
+            android.graphics.Rect(0, 0, WIDTH, rows),
+            Paint(Paint.FILTER_BITMAP_FLAG)
+        )
+
+        val padded = IntArray(WIDTH * rows)
+        previewBmp.getPixels(padded, 0, WIDTH, 0, 0, WIDTH, rows)
+
+        val packed = binarize(padded, WIDTH, rows, s)
+        return Result(slicePacked(packed, rows), rows, truncated, preview = previewBmp)
+    }
+
+    /** 把整图打包数据切成 ≤[SLICE_ROWS] 行的光栅片 */
+    fun slicePacked(packed: ByteArray, totalRows: Int, rowBytes: Int = ROW_BYTES): List<Slice> {
+        require(totalRows >= 0)
+        require(packed.size >= totalRows * rowBytes) { "打包数据不足: ${packed.size}" }
+        val out = ArrayList<Slice>((totalRows + SLICE_ROWS - 1) / SLICE_ROWS)
+        var y = 0
+        while (y < totalRows) {
+            val rows = minOf(SLICE_ROWS, totalRows - y)
+            val start = y * rowBytes
+            out += Slice(rows, packed.copyOfRange(start, start + rows * rowBytes), startRow = y)
+            y += rows
+        }
+        return out
     }
 
     /**
@@ -141,14 +251,6 @@ object T02Raster {
             DitherMode.APP_JJN -> jjnDither(gray, width, height)
         }
         return pack(mono, width, height)
-    }
-
-    private fun flatten(src: Bitmap): Bitmap {
-        val out = Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ARGB_8888)
-        val c = Canvas(out)
-        c.drawColor(Color.WHITE)
-        c.drawBitmap(src, 0f, 0f, null)
-        return out
     }
 
     private fun gaussianBlur(src: FloatArray, w: Int, h: Int): FloatArray {
@@ -284,15 +386,27 @@ object T02Raster {
         return out
     }
 
-    private fun preview(mono: ByteArray, h: Int): Bitmap {
-        val px = IntArray(WIDTH * h)
+    /**
+     * 1bpp 数据 → 预览位图，每个打印点放大 [scale]×[scale] 个像素。
+     * 放大后的位图接近屏幕显示宽度，配合最近邻绘制可避免文字发虚。
+     */
+    private fun slicePreview(mono: ByteArray, h: Int, scale: Int = 3): Bitmap {
+        val s = scale.coerceIn(1, 4)
+        val w = WIDTH * s
+        val px = IntArray(w * h * s)
         for (y in 0 until h) {
             for (x in 0 until WIDTH) {
                 val bit = (mono[y * ROW_BYTES + (x shr 3)].toInt() shr (7 - (x and 7))) and 1
-                px[y * WIDTH + x] = if (bit == 1) Color.BLACK else Color.WHITE
+                val color = if (bit == 1) Color.BLACK else Color.WHITE
+                for (dy in 0 until s) {
+                    val rowStart = (y * s + dy) * w + x * s
+                    for (dx in 0 until s) {
+                        px[rowStart + dx] = color
+                    }
+                }
             }
         }
-        return Bitmap.createBitmap(px, WIDTH, h, Bitmap.Config.ARGB_8888)
+        return Bitmap.createBitmap(px, w, h * s, Bitmap.Config.ARGB_8888)
     }
 
     /** 内置测试图案（文字 + 渐变 + 棋盘格），用于开发者选项的打印测试 */
@@ -316,8 +430,8 @@ object T02Raster {
 
         p.textSize = 20f
         p.typeface = Typeface.DEFAULT
-        c.drawText("384 dots · 1bpp · JJN dither", 20f, 92f, p)
-        c.drawText("空白光栅走纸 · 9mm", 20f, 124f, p)
+        c.drawText("384 dots · 1bpp · 128 行/片", 20f, 92f, p)
+        c.drawText("自动走纸 18mm · 手动 4.5mm", 20f, 124f, p)
 
         for (x in 20 until w - 20) {
             val v = 255 - (x - 20) * 255 / (w - 40)

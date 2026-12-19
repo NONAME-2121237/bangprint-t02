@@ -44,13 +44,20 @@ class T02ProtocolTest {
     }
 
     @Test
-    fun `走纸任务为 72 行空白光栅`() {
+    fun `走纸任务为 144 行空白光栅`() {
         val job = T02Protocol.feedTask()
         val rasterSize = 8 + T02Protocol.ROW_BYTES * T02Protocol.FEED_ROWS
         assertTrue(job.size > rasterSize)
         // 光栅帧位于任务末尾：头 8 字节 + 全零像素
         val start = job.size - rasterSize
-        assertBytes(byteArrayOf(0x1D, 0x76, 0x30, 0x00, 0x30, 0x00, 72, 0x00), job, start)
+        assertBytes(
+            byteArrayOf(
+                0x1D, 0x76, 0x30, 0x00, 0x30, 0x00,
+                (T02Protocol.FEED_ROWS and 0xFF).toByte(),
+                ((T02Protocol.FEED_ROWS shr 8) and 0xFF).toByte()
+            ),
+            job, start
+        )
         for (i in start + 8 until job.size) {
             assertEquals("像素 ${i - start - 8} 应为空白", 0, job[i].toInt())
         }
@@ -63,7 +70,7 @@ class T02ProtocolTest {
         assertEquals(6, queries.size)
         assertEquals(0x38, queries[0][2].toInt() and 0xFF)
         assertEquals(0x07, queries[1][2].toInt() and 0xFF)
-        assertEquals(0x46, queries[2][2].toInt() and 0xFF)
+        assertEquals(0x08, queries[2][2].toInt() and 0xFF)
         assertEquals(0x06, queries[3][2].toInt() and 0xFF)
     }
 

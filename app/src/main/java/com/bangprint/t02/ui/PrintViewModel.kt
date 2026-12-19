@@ -88,6 +88,10 @@ data class UiState(
     val fakeStats: String = "",
     val printing: Boolean = false,
     val printProgress: Float = 0f,
+    /** 数据已发完，正在等打印机物理打印完成（实机整单只回 1 帧） */
+    val printWaiting: Boolean = false,
+    /** 等待阶段文案：已等待 / 预计总时长 */
+    val printStage: String = "",
     val logs: List<String> = emptyList(),
     val lastError: String? = null,
     val devMode: Boolean = false,
@@ -247,7 +251,10 @@ class PrintViewModel(app: Application) : AndroidViewModel(app) {
     private fun fail(e: Exception) {
         log("!! ${e.message}")
         _state.update {
-            it.copy(lastError = e.message, connected = false, connectLabel = "连接失败", printing = false)
+            it.copy(
+                lastError = e.message, connected = false, connectLabel = "连接失败",
+                printing = false, printWaiting = false, printStage = ""
+            )
         }
     }
 
@@ -476,7 +483,16 @@ class PrintViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
             0x04 -> {
-                if (data.size >= 3) updateInfo { it.copy(battery = data[2].toInt() and 0xFF) }
+                if (data.size >= 3) {
+                    // 官方定义：0xA1/0xA2 = 低电量 10%，0xA3 = 3%，其余为百分比
+                    val raw = data[2].toInt() and 0xFF
+                    val pct = when (raw) {
+                        0xA1, 0xA2 -> 10
+                        0xA3 -> 3
+                        else -> raw
+                    }
+                    updateInfo { it.copy(battery = pct) }
+                }
             }
             0x06 -> {
                 if (data.size >= 3) {
@@ -514,7 +530,7 @@ class PrintViewModel(app: Application) : AndroidViewModel(app) {
     // 打印
     // ------------------------------------------------------------------
 
-    /** 文本打印：富文本渲染 → 补白到 384 → 阈值二值化 → 发送（文字固定浓浓度） */
+    /** 文本打印：富文本渲染 → 按 384 宽补白 → 二值化 → 128 行分片 → 逐片发送（文字固定浓浓度） */
     fun printText(text: String, opts: TextLayout.Options, spans: List<TextStyleSpan> = emptyList()) {
         worker.execute {
             try {
@@ -523,37 +539,35 @@ class PrintViewModel(app: Application) : AndroidViewModel(app) {
                     log("文本为空")
                     return@execute
                 }
-                val w = bmp.width
-                val h = bmp.height
-                val argb = TextLayout.bitmapToArgb(bmp)
-                bmp.recycle()
-                val width = T02Protocol.PRINT_WIDTH
-                val rows = minOf(h, T02Protocol.MAX_ROWS)
-                if (rows < h) {
-                    log("文字超长，已截断到 ${T02Protocol.MAX_ROWS} 行（约 ${(rows * 0.125f).roundToInt()}mm）")
-                }
-                val padded = IntArray(width * rows) { 0xFFFFFFFF.toInt() }
-                for (y in 0 until rows) {
-                    System.arraycopy(argb, y * w, padded, y * width, minOf(w, width))
-                }
-                val bits = T02Raster.binarize(
-                    padded, width, rows,
-                    T02Raster.Settings(dither = T02Raster.DitherMode.NONE, brightness = 0, contrast = 100, threshold = 129)
+                val result = T02Raster.buildSlicesPadded(
+                    bmp,
+                    T02Raster.Settings(
+                        dither = T02Raster.DitherMode.NONE,
+                        brightness = 0,
+                        contrast = 100,
+                        threshold = 129
+                    )
                 )
-                val frame = T02Protocol.rasterFrame(rows, bits)
-                printFrame(frame, rows, T02Protocol.DENSITY_DARK, "文字 ${text.length} 字符 → 384×$rows")
+                bmp.recycle()
+                if (result.truncated) {
+                    log("文字超长，已截断到 ${T02Protocol.MAX_TOTAL_ROWS} 行（约 ${result.heightMm()}mm）")
+                }
+                printSlices(result, T02Protocol.DENSITY_DARK, "文字 ${text.length} 字符")
             } catch (e: Exception) {
                 fail(e)
             }
         }
     }
 
-    /** 图片打印：ARGB 位图 → 384 宽 → 抖动 → 发送；浓度取图片页选择 */
+    /** 图片打印：等比缩放到 384 宽 → 抖动二值化 → 128 行分片；浓度取图片页选择 */
     fun printImage(bitmap: Bitmap, settings: T02Raster.Settings, density: Int = _state.value.density) {
         worker.execute {
             try {
-                val result = T02Raster.build(bitmap, settings)
-                printFrame(result.data, result.rows, density, "图片 384×${result.rows}")
+                val result = T02Raster.buildSlices(bitmap, settings)
+                if (result.truncated) {
+                    log("图片超长，已截断到 ${T02Protocol.MAX_TOTAL_ROWS} 行（约 ${result.heightMm()}mm）")
+                }
+                printSlices(result, density, "图片 384×${result.totalRows}")
             } catch (e: Exception) {
                 fail(e)
             }
@@ -565,16 +579,19 @@ class PrintViewModel(app: Application) : AndroidViewModel(app) {
         worker.execute {
             try {
                 val bmp = T02Raster.testPatternBitmap()
-                val result = T02Raster.build(bmp, T02Raster.Settings(dither = T02Raster.DitherMode.APP_JJN))
+                val result = T02Raster.buildSlices(
+                    bmp,
+                    T02Raster.Settings(dither = T02Raster.DitherMode.APP_JJN)
+                )
                 bmp.recycle()
-                printFrame(result.data, result.rows, T02Protocol.DENSITY_MEDIUM, "测试图案")
+                printSlices(result, T02Protocol.DENSITY_MEDIUM, "测试图案")
             } catch (e: Exception) {
                 fail(e)
             }
         }
     }
 
-    /** 手动走纸：空白光栅任务，固定 72 行 ≈ 9mm */
+    /** 手动走纸：空白光栅任务，固定 36 行 ≈ 4.5mm */
     fun feed() {
         if (_state.value.printing) return
         val s = session ?: run {
@@ -585,8 +602,8 @@ class PrintViewModel(app: Application) : AndroidViewModel(app) {
         worker.execute {
             try {
                 s.setStableMode(_state.value.stableSend)
-                s.send(T02Protocol.feedTask())
-                log("手动走纸 ${T02Protocol.FEED_ROWS} 行（约 9mm）")
+                s.send(T02Protocol.feedTask(T02Protocol.MANUAL_FEED_ROWS))
+                log("手动走纸 ${T02Protocol.MANUAL_FEED_ROWS} 行（约 4.5mm）")
                 Thread.sleep(200)
                 s.send(T02Protocol.statusQuery())
             } catch (e: Exception) {
@@ -595,29 +612,79 @@ class PrintViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** 公共打印流程：任务头 → 光栅帧 → 等完成帧 → 空白光栅走纸 → 状态查询 */
-    private fun printFrame(frame: ByteArray, rows: Int, density: Int, what: String) {
+    /**
+     * 公共打印流程：一个任务头 + 连续多片「384×≤128 光栅」，
+     * 然后等实机整单打印完成（固件只在整单结束时回 1 帧 1A 0F 0C），
+     * 最后发送 144 行空白光栅（约 18mm）走纸并查询状态。
+     */
+    private fun printSlices(result: T02Raster.Result, density: Int, what: String) {
         val s = session
         if (s == null) {
             log("未连接打印机(可开启仿真模式测试)")
             _state.update { it.copy(lastError = "未连接", printing = false) }
             return
         }
+        if (result.slices.isEmpty() || result.totalRows <= 0) {
+            log("没有可打印内容")
+            return
+        }
+
         _state.update { it.copy(printing = true, printProgress = 0f, lastError = null) }
         try {
             s.setStableMode(_state.value.stableSend)
+            val totalBytes = result.slices.sumOf { it.packed.size }.coerceAtLeast(1)
+            var sentBytes = 0
+
+            // 整个长图作为一个打印任务：任务头只发一次，光栅按 128 行分片连续下发。
             s.expectPrintDone()
             s.send(T02Protocol.taskHeader(density))
-            s.send(frame) { sent, total ->
-                _state.update { it.copy(printProgress = sent.toFloat() / total) }
+
+            result.slices.forEachIndexed { index, slice ->
+                s.send(T02Protocol.rasterFrame(slice.rows, slice.packed)) { sent, _ ->
+                    _state.update {
+                        it.copy(printProgress = ((sentBytes + sent).toFloat() / totalBytes).coerceIn(0f, 1f))
+                    }
+                }
+                sentBytes += slice.packed.size
+                _state.update {
+                    it.copy(printProgress = (sentBytes.toFloat() / totalBytes).coerceIn(0f, 1f))
+                }
+                if ((index + 1) % 8 == 0 || index == result.pageCount - 1) {
+                    log("已发送 ${index + 1}/${result.pageCount} 片（384×${slice.rows} 点/片）")
+                }
             }
-            log("数据已发送：${rows} 行 / ${frame.size} 字节，浓度 ${T02Protocol.densityLabel(density)}，等待打印完成…")
-            val timeout = maxOf(20_000L, rows * 20L)
-            val done = s.awaitPrintDone(timeout)
-            log(if (done) "打印机回报：打印完成 (1A 0F 0C)" else "未收到完成帧（${timeout / 1000}s），继续走纸")
+
+            log("全部 ${result.pageCount} 片数据已发送：${result.totalRows} 行 ≈ ${result.heightMm()}mm")
+            // 实测 FW 3.2.10：整单无论多少片，只在打印结束时回 1 帧 1A 0F 0C。
+            val estSec = estimatePrintSeconds(result.totalRows)
+            log("等待打印完成回报（整单 1 帧，预计约 ${estSec}s）…")
+            _state.update {
+                it.copy(
+                    printWaiting = true,
+                    printStage = "打印机打印中… 0s / 约 ${estSec}s"
+                )
+            }
+            val waitStart = System.currentTimeMillis()
+            // 超时只作兜底：实机走纸约 21ms/行，按 30ms/行 + 10s 留足余量
+            val timeout = maxOf(30_000L, 10_000L + result.totalRows * 30L)
+            val done = s.awaitPrintDoneSettled(timeout) { waited ->
+                _state.update {
+                    it.copy(printStage = "打印机打印中… ${waited / 1000}s / 约 ${estSec}s")
+                }
+            }
+            val waited = System.currentTimeMillis() - waitStart
+            _state.update { it.copy(printWaiting = false, printStage = "") }
+            log(
+                "完成帧 ${s.printDoneFrames} 帧，等待 ${waited / 1000.0}s" +
+                    if (done) {
+                        "（打印机回报打印完成 1A 0F 0C）"
+                    } else {
+                        "（等待完成帧超时 ${timeout / 1000}s，继续走纸）"
+                    }
+            )
             Thread.sleep(if (done) 300 else 800)
             s.send(T02Protocol.feedTask())
-            log("空白光栅走纸 ${T02Protocol.FEED_ROWS} 行（约 9mm）")
+            log("空白光栅走纸 ${T02Protocol.FEED_ROWS} 行（约 18mm）")
             Thread.sleep(200)
             s.send(T02Protocol.statusQuery())
             updateFakeStats()
@@ -625,9 +692,14 @@ class PrintViewModel(app: Application) : AndroidViewModel(app) {
         } catch (e: Exception) {
             fail(e)
         } finally {
-            _state.update { it.copy(printing = false, printProgress = 0f) }
+            _state.update {
+                it.copy(printing = false, printProgress = 0f, printWaiting = false, printStage = "")
+            }
         }
     }
+
+    /** 实机走纸速度实测约 21ms/行（≈6mm/s），加约 2s 任务启动开销 */
+    private fun estimatePrintSeconds(rows: Int): Int = (2 + rows * 21L / 1000L).toInt()
 
     private fun density(): Float = getApplication<Application>().resources.displayMetrics.density
 }

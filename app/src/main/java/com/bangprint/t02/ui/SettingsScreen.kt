@@ -96,8 +96,9 @@ fun SettingsScreen(vm: PrintViewModel, modifier: Modifier = Modifier) {
                     Column(Modifier.weight(1f)) {
                         Text("打印与连接", style = MaterialTheme.typography.titleSmall)
                         Text(
-                            "T02 专用:打印完成后以空白光栅自动走纸 ${T02Protocol.FEED_ROWS} 行(约 9mm);" +
-                                "ESC d 指令在该固件上会被忽略",
+                            "T02 专用:打印完成后以空白光栅自动走纸 ${T02Protocol.FEED_ROWS} 行(约 18mm);" +
+                                "手动走纸 ${T02Protocol.MANUAL_FEED_ROWS} 行(约 4.5mm);" +
+                                "长内容按 384×${T02Protocol.SLICE_ROWS} 点分片发送",
                             style = MaterialTheme.typography.bodySmall
                         )
                     }
@@ -118,7 +119,7 @@ fun SettingsScreen(vm: PrintViewModel, modifier: Modifier = Modifier) {
                     enabled = state.connected && !state.printing,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text("手动走纸(约 9mm)")
+                    Text("手动走纸(约 4.5mm)")
                 }
             }
         }
@@ -171,10 +172,10 @@ fun SettingsScreen(vm: PrintViewModel, modifier: Modifier = Modifier) {
                 }
                 HorizontalDivider(Modifier.padding(vertical = 6.dp))
                 AboutRow("应用", "BangPrint T02(帮帮打印 T02 版)")
-                AboutRow("版本", "2.0.0")
+                AboutRow("版本", "2.1.0")
                 AboutRow("机型", "Phomemo T02 · 384 点 / 203dpi")
                 AboutRow("协议", "蓝牙 SPP · ESC/POS GS v 0")
-                AboutRow("走纸", "空白光栅 72 行 ≈ 9mm")
+                AboutRow("走纸", "自动 ${T02Protocol.FEED_ROWS} 行 ≈ 18mm；手动 ${T02Protocol.MANUAL_FEED_ROWS} 行 ≈ 4.5mm")
                 HorizontalDivider(Modifier.padding(vertical = 6.dp))
                 Text("开源许可", style = MaterialTheme.typography.titleSmall)
                 ossComponents.forEach { c ->

@@ -104,6 +104,26 @@ class T02RasterTest {
         assertTrue(bayer.any { it.toInt() != 0 })
     }
 
+    @Test
+    fun `分片按128行切分且数据完整`() {
+        val rows = 300
+        val packed = ByteArray(rowBytes * rows) { (it % 251).toByte() }
+        val slices = T02Raster.slicePacked(packed, rows)
+
+        assertEquals(3, slices.size)
+        assertEquals(T02Protocol.SLICE_ROWS, slices[0].rows)
+        assertEquals(T02Protocol.SLICE_ROWS, slices[1].rows)
+        assertEquals(rows - 2 * T02Protocol.SLICE_ROWS, slices[2].rows)
+
+        val joined = ByteArray(packed.size)
+        var offset = 0
+        slices.forEach { slice ->
+            System.arraycopy(slice.packed, 0, joined, offset, slice.packed.size)
+            offset += slice.packed.size
+        }
+        assertArrayEquals(packed, joined)
+    }
+
     @Test(expected = IllegalArgumentException::class)
     fun `宽度非8对齐拒绝`() {
         T02Raster.binarize(IntArray(100), 100, 1, T02Raster.Settings())
