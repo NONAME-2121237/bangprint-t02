@@ -42,50 +42,28 @@ object T02Raster {
         val slices: List<Slice>,
         val totalRows: Int,
         val truncated: Boolean = false,
-        /** 文字等已按 384 宽渲染的预览底图（灰度） */
-        val preview: Bitmap? = null,
-        /** 图片原始位图引用（仅在预览构建时保留），按片裁剪可得到清晰预览 */
-        val previewSource: Bitmap? = null,
-        /** 原始图对应的总行数（截断前），用于把打印行映射回原图 */
-        val previewSourceTotalRows: Int = totalRows,
-        /** 预览片的目标宽度（默认 2× 打印宽度，避免拉伸到屏幕后发虚） */
-        val previewWidth: Int = 768
+        /** 文字等已按 384 宽渲染的预览底图（灰度）；图片预览直接用分片点阵 */
+        val preview: Bitmap? = null
     ) {
         val pageCount: Int get() = slices.size
         fun heightMm(): Int = (totalRows * 0.125f).roundToInt()
 
         /**
          * 取第 [page] 片的预览：
-         * 1. 有原始图时按行映射裁剪原始图并缩放到 [previewWidth]，保留原图细节；
-         * 2. 否则从 384 宽预览底图裁剪并放大；
-         * 3. 都没有时退回 1bpp 点阵放大。
+         * 1. 有 384 宽预览底图（文字）时按片裁剪并放大；
+         * 2. 图片直接把该片 1bpp 点阵 3× 放大 —— 与打印数据完全一致，
+         *    能真实看到二值化、抖动、亮度/对比/阈值的效果。
          */
         fun previewAt(page: Int): Bitmap? {
             val slice = slices.getOrNull(page) ?: return null
-            val targetW = previewWidth.coerceIn(WIDTH, 1536)
-
-            previewSource?.let { src ->
-                val baseRows = previewSourceTotalRows.coerceAtLeast(1)
-                val startY = (slice.startRow.toLong() * src.height / baseRows)
-                    .toInt().coerceIn(0, (src.height - 1).coerceAtLeast(0))
-                val srcRows = (slice.rows.toLong() * src.height / baseRows)
-                    .toInt().coerceIn(1, (src.height - startY).coerceAtLeast(1))
-                val crop = Bitmap.createBitmap(src, 0, startY, src.width, srcRows)
-                val outH = maxOf(1, (crop.height.toLong() * targetW / crop.width).toInt())
-                val scaled = Bitmap.createScaledBitmap(crop, targetW, outH, true)
-                if (scaled !== crop) crop.recycle()
-                return scaled
-            }
-
             preview?.let { base ->
                 val crop = Bitmap.createBitmap(base, 0, slice.startRow, WIDTH, slice.rows)
-                val outH = maxOf(1, (crop.height.toLong() * targetW / crop.width).toInt())
-                val scaled = Bitmap.createScaledBitmap(crop, targetW, outH, true)
+                val outH = maxOf(1, crop.height * 3)
+                val scaled = Bitmap.createScaledBitmap(crop, WIDTH * 3, outH, true)
                 if (scaled !== crop) crop.recycle()
                 return scaled
             }
-
-            return slicePreview(slice.packed, slice.rows)
+            return slicePreview(slice.packed, slice.rows, 3)
         }
     }
 
@@ -103,11 +81,7 @@ object T02Raster {
      * 极端长图（如 1:15）不会再整体截断到 4000 行，而是最多保留
      * [T02Protocol.MAX_TOTAL_ROWS] 行后分片；预览按页生成，避免巨型位图。
      */
-    fun buildSlices(
-        src: Bitmap,
-        s: Settings,
-        keepSourceForPreview: Boolean = false
-    ): Result {
+    fun buildSlices(src: Bitmap, s: Settings): Result {
         val srcWidth = src.width.coerceAtLeast(1)
         val targetRows = maxOf(
             1,
@@ -138,9 +112,7 @@ object T02Raster {
         return Result(
             slices = slicePacked(packed, rows),
             totalRows = rows,
-            truncated = truncated,
-            previewSource = if (keepSourceForPreview) src else null,
-            previewSourceTotalRows = targetRows,
+            truncated = truncated
         )
     }
 

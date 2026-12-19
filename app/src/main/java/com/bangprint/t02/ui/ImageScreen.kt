@@ -48,6 +48,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -61,7 +62,8 @@ import com.bangprint.t02.printer.T02Protocol
 import com.bangprint.t02.printer.T02Raster
 import java.io.File
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.withContext
 
 /** 图片编辑 FileProvider authority(与 AndroidManifest 一致) */
@@ -173,14 +175,30 @@ fun ImageScreen(vm: PrintViewModel, modifier: Modifier = Modifier) {
         threshold = threshold.toInt()
     )
 
-    // 预览(缩放 384 宽 + 与打印一致的分片二值化管线；按片渲染，避免长图巨型位图)
+    // 预览：与打印完全相同的 384 宽分片二值化管线；拖动手柄时按最新参数持续重算
     var previewResult by remember { mutableStateOf<T02Raster.Result?>(null) }
-    LaunchedEffect(bitmap, dither, brightness, contrast, threshold) {
-        val src = bitmap ?: return@LaunchedEffect
-        delay(120)
-        previewResult = withContext(Dispatchers.Default) {
-            T02Raster.buildSlices(src, settings, keepSourceForPreview = true)
+    LaunchedEffect(bitmap) {
+        val src = bitmap
+        if (src == null) {
+            previewResult = null
+            return@LaunchedEffect
         }
+        previewResult = null
+        snapshotFlow {
+            T02Raster.Settings(
+                dither = T02Raster.DitherMode.entries[dither],
+                brightness = brightness.toInt(),
+                contrast = contrast.toInt(),
+                threshold = threshold.toInt()
+            )
+        }
+            // 计算期间只保留最新参数，拖动时每次算完立即接着算下一帧
+            .conflate()
+            .collect { s ->
+                previewResult = withContext(Dispatchers.Default) {
+                    T02Raster.buildSlices(src, s)
+                }
+            }
     }
 
     Box(modifier = modifier.fillMaxSize()) {

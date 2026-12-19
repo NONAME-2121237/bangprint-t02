@@ -20,6 +20,7 @@ import androidx.compose.runtime.produceState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
@@ -86,7 +87,9 @@ private fun SlicePage(
             Canvas(Modifier.fillMaxSize()) {
                 drawImage(
                     image = bitmap.asImageBitmap(),
-                    dstSize = IntSize(size.width.toInt(), size.height.toInt())
+                    dstSize = IntSize(size.width.toInt(), size.height.toInt()),
+                    // 点阵预览保持硬边，避免双线性把抖动点糊成灰
+                    filterQuality = FilterQuality.None
                 )
             }
         }

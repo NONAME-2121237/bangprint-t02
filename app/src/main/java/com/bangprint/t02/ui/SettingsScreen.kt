@@ -172,7 +172,7 @@ fun SettingsScreen(vm: PrintViewModel, modifier: Modifier = Modifier) {
                 }
                 HorizontalDivider(Modifier.padding(vertical = 6.dp))
                 AboutRow("应用", "BangPrint T02(帮帮打印 T02 版)")
-                AboutRow("版本", "2.1.0")
+                AboutRow("版本", "2.1.1")
                 AboutRow("机型", "Phomemo T02 · 384 点 / 203dpi")
                 AboutRow("协议", "蓝牙 SPP · ESC/POS GS v 0")
                 AboutRow("走纸", "自动 ${T02Protocol.FEED_ROWS} 行 ≈ 18mm；手动 ${T02Protocol.MANUAL_FEED_ROWS} 行 ≈ 4.5mm")
